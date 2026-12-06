@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/mschulkind-oss/mavor/internal/audio"
+	"github.com/mschulkind-oss/mavor/internal/config"
 )
 
 // readinessPCM is a deterministic, non-private two-second voiced fixture.
@@ -67,7 +68,11 @@ func VerifyReadiness(ctx context.Context, t Transcriber) (err error) {
 		}
 		return ctx.Err()
 	}
-	dir, err := os.MkdirTemp("", "mavor-readiness-")
+	scratchDir, err := config.SelectScratchDir(1 << 20)
+	if err != nil {
+		scratchDir = ""
+	}
+	dir, err := os.MkdirTemp(scratchDir, "mavor-readiness-")
 	if err != nil {
 		return err
 	}

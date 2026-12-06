@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/mavor/internal/audio"
+	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/models"
 )
 
@@ -242,7 +243,11 @@ func (s *finalSession) work() {
 	}
 }
 func (s *finalSession) decodeSegment() error {
-	f, err := os.CreateTemp("", "mavor-final-*.wav")
+	scratchDir, err := config.SelectScratchDir(config.MinScratchBytes)
+	if err != nil {
+		scratchDir = ""
+	}
+	f, err := os.CreateTemp(scratchDir, "mavor-final-*.wav")
 	if err != nil {
 		return err
 	}

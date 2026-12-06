@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/mschulkind-oss/mavor/internal/audio"
+	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/history"
 	"github.com/mschulkind-oss/mavor/internal/ipc"
 	"github.com/mschulkind-oss/mavor/internal/models"
@@ -59,28 +60,29 @@ type Daemon struct {
 	// runCtx is the daemon's lifetime context, captured in Run so IPC control
 	// requests can drive capture and transcription. Set before the server
 	// accepts its first request.
-	runCtx            context.Context
-	socket            string
-	machine           *state.Machine
-	recorder          audio.Recorder
-	transcriber       speech.Transcriber
-	output            output.Dispatcher
-	overlay           overlay.Overlay
-	ducker            audio.Ducker
-	logger            *slog.Logger
-	errorDuration     time.Duration
-	previewEnabled    bool
-	previewMode       speech.PreviewMode
-	companion         speech.StreamTranscriber
-	history           TranscriptRecorder
-	silenceFilter     bool
-	silenceThreshold  time.Duration
-	minPhraseDuration time.Duration
-	binaryPath        string
-	upgradeInterval   time.Duration
-	procRoot          string
-	sysRoot           string
-	perfInterval      time.Duration
+	runCtx              context.Context
+	socket              string
+	machine             *state.Machine
+	recorder            audio.Recorder
+	transcriber         speech.Transcriber
+	output              output.Dispatcher
+	overlay             overlay.Overlay
+	ducker              audio.Ducker
+	logger              *slog.Logger
+	errorDuration       time.Duration
+	previewEnabled      bool
+	previewMode         speech.PreviewMode
+	companion           speech.StreamTranscriber
+	history             TranscriptRecorder
+	silenceFilter       bool
+	silenceThreshold    time.Duration
+	minPhraseDuration   time.Duration
+	binaryPath          string
+	upgradeInterval     time.Duration
+	failedRecordingsDir string
+	procRoot            string
+	sysRoot             string
+	perfInterval        time.Duration
 
 	// perf reads the machine's own counters for the verbose log: host load,
 	// memory, and the card's utilization and memory, written around each
@@ -94,9 +96,10 @@ type Daemon struct {
 	// Status requests do not take this lock so they remain responsive.
 	controlMu sync.Mutex
 
-	levelCancel  context.CancelFunc
-	levelMu      sync.Mutex
-	streamCancel context.CancelFunc
+	levelCancel     context.CancelFunc
+	exitWatchCancel context.CancelFunc
+	levelMu         sync.Mutex
+	streamCancel    context.CancelFunc
 
 	// residencyProbe answers where the main model's GPU allocations live. It is
 	// nil when there is nothing GPU-resident to ask about — a sherpa model runs
@@ -224,6 +227,11 @@ type Config struct {
 	// to perfInterval. It has no configuration key: the cadence belongs to the
 	// log, and ten seconds is a page of lines a day rather than a stream.
 	PerfInterval time.Duration
+
+	// FailedRecordingsDir is the durable directory where WAV recordings are
+	// preserved if transcription fails or the recorder exits after capturing
+	// partial audio. Empty disables preservation (the default in unit tests).
+	FailedRecordingsDir string
 }
 
 func New(c Config) *Daemon {
@@ -262,32 +270,33 @@ func New(c Config) *Daemon {
 		perfEvery = perfInterval
 	}
 	return &Daemon{
-		initialize:        c.Initialize,
-		socket:            c.Socket,
-		finalMode:         c.FinalMode,
-		machine:           state.New(),
-		decodeQueue:       make(chan *dictationCycle, state.MaxPending),
-		dispatcher:        newDispatcher(),
-		recorder:          c.Recorder,
-		transcriber:       c.Transcriber,
-		output:            c.Output,
-		overlay:           c.Overlay,
-		ducker:            ducker,
-		logger:            c.Logger,
-		errorDuration:     errDur,
-		previewEnabled:    c.PreviewEnabled,
-		previewMode:       c.PreviewMode,
-		companion:         c.PreviewCompanion,
-		history:           c.History,
-		silenceFilter:     c.SilenceFilter,
-		silenceThreshold:  silenceThresh,
-		minPhraseDuration: minPhrase,
-		binaryPath:        c.BinaryPath,
-		upgradeInterval:   upgradeInterval,
-		procRoot:          procRoot,
-		sysRoot:           sysRoot,
-		perfInterval:      perfEvery,
-		residencyKick:     make(chan struct{}, 1),
+		initialize:          c.Initialize,
+		socket:              c.Socket,
+		finalMode:           c.FinalMode,
+		machine:             state.New(),
+		decodeQueue:         make(chan *dictationCycle, state.MaxPending),
+		dispatcher:          newDispatcher(),
+		recorder:            c.Recorder,
+		transcriber:         c.Transcriber,
+		output:              c.Output,
+		overlay:             c.Overlay,
+		ducker:              ducker,
+		logger:              c.Logger,
+		errorDuration:       errDur,
+		previewEnabled:      c.PreviewEnabled,
+		previewMode:         c.PreviewMode,
+		companion:           c.PreviewCompanion,
+		history:             c.History,
+		silenceFilter:       c.SilenceFilter,
+		silenceThreshold:    silenceThresh,
+		minPhraseDuration:   minPhrase,
+		binaryPath:          c.BinaryPath,
+		upgradeInterval:     upgradeInterval,
+		failedRecordingsDir: c.FailedRecordingsDir,
+		procRoot:            procRoot,
+		sysRoot:             sysRoot,
+		perfInterval:        perfEvery,
+		residencyKick:       make(chan struct{}, 1),
 	}
 }
 
@@ -708,6 +717,7 @@ func (d *Daemon) startRecording() state.State {
 		return d.machine.State()
 	}
 	d.startLevelMonitoring(ctx)
+	d.startRecorderExitWatch(ctx, cycle)
 	cycle.startedAt = time.Now()
 	// The reading at capture start is what a surprising transcribe_ms has to be
 	// read against: it says what the machine was doing when the user began
@@ -914,10 +924,67 @@ func (d *Daemon) stopLevelMonitoring() {
 		d.levelCancel()
 		d.levelCancel = nil
 	}
+	if d.exitWatchCancel != nil {
+		d.exitWatchCancel()
+		d.exitWatchCancel = nil
+	}
 	d.levelMu.Unlock()
 	if d.overlay != nil {
 		_ = d.overlay.SetLevel(0.0)
 	}
+}
+
+// startRecorderExitWatch monitors the active recorder for a premature process
+// exit (e.g. parec dying with ENOSPC on open/write). Without this, the overlay
+// would stay in Recording until the user toggled stop, discarding everything
+// spoken in the meantime.
+func (d *Daemon) startRecorderExitWatch(ctx context.Context, cycle *dictationCycle) {
+	watcher, ok := d.recorder.(audio.ExitWatcher)
+	if !ok {
+		return
+	}
+	exitCh := watcher.UnexpectedExit()
+	if exitCh == nil {
+		return
+	}
+	d.levelMu.Lock()
+	if d.exitWatchCancel != nil {
+		d.exitWatchCancel()
+	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	d.exitWatchCancel = cancel
+	d.levelMu.Unlock()
+
+	go func() {
+		select {
+		case <-watchCtx.Done():
+			return
+		case err, ok := <-exitCh:
+			if !ok || err == nil {
+				return
+			}
+			d.controlMu.Lock()
+			defer d.controlMu.Unlock()
+			if d.recording != cycle {
+				return
+			}
+			d.stopLevelMonitoring()
+			if d.incrementalFinal() {
+				d.cancelFinalCycle()
+			} else {
+				d.stopStreamingMonitoring(cycle)
+			}
+			if wav, stopErr := d.recorder.Stop(); stopErr == nil && wav != "" {
+				if saved, ok := d.preserveFailedRecording(wav); ok {
+					d.logger.Warn("pipeline: preserved partial recording after unexpected recorder exit", "path", saved)
+					err = fmt.Errorf("%w (partial audio saved: %s)", err, saved)
+				} else {
+					removeCapture(wav)
+				}
+			}
+			d.abortCycle(ctx, cycle, "pipeline: recorder exited unexpectedly — aborting", err)
+		}
+	}()
 }
 
 // residencyPollInterval is how often the daemon re-checks where the main
@@ -1269,7 +1336,11 @@ func (d *Daemon) transcribePhrase(ctx context.Context, c *dictationCycle, phrase
 	if len(phrase) == 0 {
 		return
 	}
-	tempWav := filepath.Join(os.TempDir(), fmt.Sprintf("mavor-phrase-%d.wav", time.Now().UnixNano()))
+	scratchDir, err := config.SelectScratchDir(config.MinScratchBytes)
+	if err != nil {
+		scratchDir = os.TempDir()
+	}
+	tempWav := filepath.Join(scratchDir, fmt.Sprintf("mavor-phrase-%d.wav", time.Now().UnixNano()))
 	if err := audio.WriteWAV(tempWav, phrase, audio.DefaultSampleRate); err != nil {
 		d.logger.Warn("streaming: write phrase WAV failed", "err", err)
 		return
@@ -1609,7 +1680,12 @@ func (d *Daemon) decodeCycle(ctx context.Context, c *dictationCycle) {
 			}
 		}
 		if err != nil {
-			d.reportCycleError(ctx, c, "pipeline: transcribe failed — aborting", mainErr)
+			reportErr := mainErr
+			if saved, ok := d.preserveFailedRecording(wav); ok {
+				d.logger.Warn("pipeline: preserved failed recording for recovery", "path", saved)
+				reportErr = fmt.Errorf("%w (audio saved: %s)", mainErr, saved)
+			}
+			d.reportCycleError(ctx, c, "pipeline: transcribe failed — aborting", reportErr)
 			d.completeCycle(c, out, true)
 			return
 		}

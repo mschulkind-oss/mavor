@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -40,6 +41,15 @@ type ChunkReader interface {
 	ReadChunk() ([]byte, error)
 }
 
+// ExitWatcher is an optional interface implemented by Recorders that can
+// notify the daemon immediately when the underlying capture process exits
+// before Stop() is called (for example, ENOSPC on open/write or PipeWire death).
+type ExitWatcher interface {
+	// UnexpectedExit returns a channel that receives one error if the active
+	// capture exits prematurely, and is closed when capture ends.
+	UnexpectedExit() <-chan error
+}
+
 // CommandFunc builds the exec.Cmd that captures audio to outPath. Injected
 // so tests can substitute a fake recorder (e.g. shell that copies a fixture).
 type CommandFunc func(outPath string) *exec.Cmd
@@ -58,22 +68,52 @@ func DefaultCommand(outPath string) *exec.Cmd {
 	)
 }
 
+type captureProcess struct {
+	cmd            *exec.Cmd
+	stderr         *bytes.Buffer
+	outPath        string
+	started        time.Time
+	done           chan struct{}
+	waitErr        error
+	stopping       atomic.Bool
+	unexpectedExit chan error
+}
+
 type ParecRecorder struct {
-	dir         string      // directory where WAV files land
-	build       CommandFunc // overridable for tests
+	dir         string                 // fallback directory where WAV files land
+	selectDir   func() (string, error) // optional dynamic dir selector per Start()
+	build       CommandFunc            // overridable for tests
 	logger      *slog.Logger
 	mu          sync.Mutex
-	cmd         *exec.Cmd
-	stderr      *bytes.Buffer
+	proc        *captureProcess
 	outPath     string
 	readOffset  int64
-	started     time.Time
 	stopMonitor chan struct{}
 	level       atomic.Uint64
 }
 
 func NewParecRecorder(dir string) *ParecRecorder {
 	return &ParecRecorder{dir: dir, build: DefaultCommand, logger: slog.Default()}
+}
+
+// SetDirSelector configures a callback that picks the recording directory on
+// each Start(). Used in production to check free space and fall back away from
+// a full /tmp dynamically over a long-lived daemon session.
+func (r *ParecRecorder) SetDirSelector(fn func() (string, error)) {
+	r.mu.Lock()
+	r.selectDir = fn
+	r.mu.Unlock()
+}
+
+// UnexpectedExit implements ExitWatcher. It returns the channel for the active
+// capture, or nil if no capture is currently running.
+func (r *ParecRecorder) UnexpectedExit() <-chan error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.proc == nil {
+		return nil
+	}
+	return r.proc.unexpectedExit
 }
 
 // SetLogger swaps the logger used for verbose diagnostics. Set to a
@@ -97,7 +137,7 @@ func (r *ParecRecorder) SetLevel(lvl float64) {
 // Level returns the instantaneous audio energy level [0.0, 1.0].
 func (r *ParecRecorder) Level() float64 {
 	r.mu.Lock()
-	started := r.cmd != nil
+	started := r.proc != nil
 	r.mu.Unlock()
 	if !started {
 		return 0.0
@@ -125,13 +165,21 @@ func (r *ParecRecorder) monitorLevel(outPath string, stop chan struct{}) {
 func (r *ParecRecorder) Start(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cmd != nil {
+	if r.proc != nil {
 		return errors.New("audio: capture already in progress")
 	}
-	if err := os.MkdirAll(r.dir, 0o755); err != nil {
-		return fmt.Errorf("audio: mkdir %s: %w", r.dir, err)
+	dir := r.dir
+	if r.selectDir != nil {
+		selected, err := r.selectDir()
+		if err != nil {
+			return fmt.Errorf("audio: select recording dir: %w", err)
+		}
+		dir = selected
 	}
-	out := filepath.Join(r.dir, fmt.Sprintf("rec-%d.wav", time.Now().UnixNano()))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("audio: mkdir %s: %w", dir, err)
+	}
+	out := filepath.Join(dir, fmt.Sprintf("rec-%d.wav", time.Now().UnixNano()))
 	cmd := r.build(out)
 	stderr := &bytes.Buffer{}
 	cmd.Stderr = stderr
@@ -144,20 +192,56 @@ func (r *ParecRecorder) Start(ctx context.Context) error {
 		r.logger.Error("audio: parec start failed", "err", err, "argv", cmd.Args)
 		return fmt.Errorf("audio: start: %w", err)
 	}
+	proc := &captureProcess{
+		cmd:            cmd,
+		stderr:         stderr,
+		outPath:        out,
+		started:        time.Now(),
+		done:           make(chan struct{}),
+		unexpectedExit: make(chan error, 1),
+	}
 	// 0, not 44: the real offset is read from the file's own header on the
 	// first chunk, once parec has written one. See WAVDataOffset.
-	r.cmd, r.outPath, r.readOffset, r.stderr, r.started = cmd, out, 0, stderr, time.Now()
+	r.proc, r.outPath, r.readOffset = proc, out, 0
 	stopMon := make(chan struct{})
 	r.stopMonitor = stopMon
 	go r.monitorLevel(out, stopMon)
 	r.logger.Info("audio: parec running", "pid", cmd.Process.Pid)
 
-	// Cancelling ctx is equivalent to calling Stop. We don't take r.mu in the
-	// goroutine — Stop synchronizes via Wait().
+	// Reap parec in one place so we can surface an immediate or mid-recording
+	// exit (e.g. ENOSPC on open/write) without waiting for the user to stop.
+	go func() {
+		err := cmd.Wait()
+		proc.waitErr = err
+		close(proc.done)
+		if !proc.stopping.Load() {
+			exitCode := 0
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			}
+			msg := strings.TrimSpace(truncate(stderr.String(), 500))
+			if msg != "" {
+				proc.unexpectedExit <- fmt.Errorf("audio: recorder exited unexpectedly (exit=%d): %s", exitCode, msg)
+			} else if err != nil {
+				proc.unexpectedExit <- fmt.Errorf("audio: recorder exited unexpectedly: %w", err)
+			} else {
+				proc.unexpectedExit <- errors.New("audio: recorder exited unexpectedly")
+			}
+		}
+		close(proc.unexpectedExit)
+	}()
+
+	// Cancelling ctx is equivalent to calling Stop. Select on proc.done so
+	// this goroutine exits promptly when capture finishes normally.
 	if ctx != nil {
 		go func() {
-			<-ctx.Done()
-			r.signal(syscall.SIGINT)
+			select {
+			case <-ctx.Done():
+				proc.stopping.Store(true)
+				r.signalCmd(proc.cmd, syscall.SIGINT)
+			case <-proc.done:
+			}
 		}()
 	}
 	return nil
@@ -217,23 +301,30 @@ func (r *ParecRecorder) ReadChunk() ([]byte, error) {
 
 func (r *ParecRecorder) Stop() (string, error) {
 	r.mu.Lock()
-	cmd, out, stderr, started := r.cmd, r.outPath, r.stderr, r.started
+	proc := r.proc
 	stopMon := r.stopMonitor
-	r.cmd, r.outPath, r.readOffset, r.stderr, r.stopMonitor = nil, "", 0, nil, nil
+	r.proc, r.outPath, r.readOffset, r.stopMonitor = nil, "", 0, nil
 	r.setLevel(0.0)
 	r.mu.Unlock()
 	if stopMon != nil {
 		close(stopMon)
 	}
-	if cmd == nil {
+	if proc == nil {
 		return "", errors.New("audio: not started")
 	}
+	cmd, out, stderr, started := proc.cmd, proc.outPath, proc.stderr, proc.started
+	proc.stopping.Store(true)
 	r.logger.Info("audio: stopping capture (SIGINT to parec)",
 		"pid", cmd.Process.Pid, "elapsed_ms", time.Since(started).Milliseconds())
 	// SIGINT lets parec flush its WAV header. SIGKILL would leave a truncated
-	// file that whisper can't read.
-	r.signalCmd(cmd, syscall.SIGINT)
-	waitErr := cmd.Wait()
+	// file that whisper can't read. Only signal if not already reaped.
+	select {
+	case <-proc.done:
+	default:
+		r.signalCmd(cmd, syscall.SIGINT)
+		<-proc.done
+	}
+	waitErr := proc.waitErr
 	exitCode := 0
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) {
@@ -268,15 +359,6 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
-}
-
-func (r *ParecRecorder) signal(sig os.Signal) {
-	r.mu.Lock()
-	cmd := r.cmd
-	r.mu.Unlock()
-	if cmd != nil {
-		r.signalCmd(cmd, sig)
-	}
 }
 
 func (r *ParecRecorder) signalCmd(cmd *exec.Cmd, sig os.Signal) {

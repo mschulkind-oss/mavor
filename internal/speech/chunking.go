@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mschulkind-oss/mavor/internal/audio"
+	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/output"
 )
 
@@ -267,7 +268,10 @@ func (c *ChunkingTranscriber) transcribeAuto(ctx context.Context, wavPath string
 
 func (c *ChunkingTranscriber) transcribeSlices(ctx context.Context, wavPath string, slices []audio.AudioSlice) ([]string, error) {
 	var texts []string
-	tmpDir := os.TempDir()
+	tmpDir, err := config.SelectScratchDir(config.MinScratchBytes)
+	if err != nil {
+		tmpDir = filepath.Dir(wavPath)
+	}
 
 	for i, sl := range slices {
 		if err := ctx.Err(); err != nil {

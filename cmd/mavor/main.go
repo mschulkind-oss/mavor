@@ -155,15 +155,26 @@ func runDaemon(verbose bool, logFile string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	recDir := filepath.Join(os.TempDir(), "mavor-recordings")
 	ov, err := overlay.NewDefault(cfg.Overlay.TopMargin, cfg.Overlay.PreviewWidth, logger)
 	if err != nil {
 		logger.Warn("overlay unavailable, falling back to noop", "err", err)
 		ov = &overlay.Noop{}
 	}
 
-	recorder := audio.NewParecRecorder(recDir)
+	recorder := audio.NewParecRecorder("")
 	recorder.SetLogger(logger)
+	recorder.SetDirSelector(func() (string, error) {
+		candidates := config.ScratchCandidates()
+		dir, err := config.SelectScratchDir(config.MinScratchBytes, candidates...)
+		if err != nil {
+			return "", err
+		}
+		if len(candidates) > 0 && dir != candidates[0] {
+			logger.Warn("audio: primary scratch dir unavailable or low on space — using fallback",
+				"primary", candidates[0], "selected", dir)
+		}
+		return dir, nil
+	})
 	outDispatch, closeOutput, err := selectOutput(cfg.Output, logger)
 	if err != nil {
 		return err
@@ -215,20 +226,21 @@ func runDaemon(verbose bool, logFile string) error {
 
 	finalMode, _ := models.ParseFinalMode(cfg.Advanced.FinalMode)
 	d := daemon.New(daemon.Config{
-		FinalMode:         finalMode,
-		Socket:            cfg.Paths.Socket,
-		Recorder:          recorder,
-		Initialize:        func(ctx context.Context) (daemon.Initialized, error) { return initializeModels(ctx, cfg, logger) },
-		Output:            outDispatch,
-		Overlay:           ov,
-		Ducker:            ducker,
-		Logger:            logger,
-		PreviewEnabled:    cfg.Preview.Enabled,
-		History:           transcriptStore(logger),
-		BinaryPath:        upgradeWatch,
-		SilenceFilter:     cfg.Advanced.SilenceFilter,
-		SilenceThreshold:  time.Duration(cfg.Preview.PauseMS) * time.Millisecond,
-		MinPhraseDuration: time.Duration(cfg.Preview.MinPhraseMS) * time.Millisecond,
+		FinalMode:           finalMode,
+		Socket:              cfg.Paths.Socket,
+		Recorder:            recorder,
+		Initialize:          func(ctx context.Context) (daemon.Initialized, error) { return initializeModels(ctx, cfg, logger) },
+		Output:              outDispatch,
+		Overlay:             ov,
+		Ducker:              ducker,
+		Logger:              logger,
+		PreviewEnabled:      cfg.Preview.Enabled,
+		History:             transcriptStore(logger),
+		BinaryPath:          upgradeWatch,
+		FailedRecordingsDir: config.FailedRecordingsDir(),
+		SilenceFilter:       cfg.Advanced.SilenceFilter,
+		SilenceThreshold:    time.Duration(cfg.Preview.PauseMS) * time.Millisecond,
+		MinPhraseDuration:   time.Duration(cfg.Preview.MinPhraseMS) * time.Millisecond,
 	})
 
 	logDaemonStart(logger, cfg)

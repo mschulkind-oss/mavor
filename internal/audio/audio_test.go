@@ -1,9 +1,11 @@
 package audio
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -186,5 +188,106 @@ func TestMockRecorderReadChunk(t *testing.T) {
 
 	if _, err := m.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+}
+
+func TestParecRecorderUnexpectedExitNotifiesImmediately(t *testing.T) {
+	r := NewParecRecorder(t.TempDir())
+	r.SetCommand(func(string) *exec.Cmd {
+		return exec.Command("sh", "-c", `echo "open(): No space left on device" >&2; exit 1`)
+	})
+
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	exitCh := r.UnexpectedExit()
+	if exitCh == nil {
+		t.Fatal("UnexpectedExit() returned nil while active")
+	}
+
+	select {
+	case err, ok := <-exitCh:
+		if !ok || err == nil {
+			t.Fatalf("expected error on UnexpectedExit, got ok=%v err=%v", ok, err)
+		}
+		if !strings.Contains(err.Error(), "No space left on device") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for UnexpectedExit notification")
+	}
+
+	// Stop must still clean up cleanly without panicking on an already-reaped process.
+	if _, err := r.Stop(); err == nil {
+		t.Fatal("expected Stop to return empty WAV error after premature exit")
+	}
+}
+
+func TestParecRecorderNormalStopDoesNotFireUnexpectedExit(t *testing.T) {
+	r := NewParecRecorder(t.TempDir())
+	r.SetCommand(func(out string) *exec.Cmd {
+		return exec.Command("sh", "-c",
+			`trap 'exit 0' INT; printf "RIFF....WAVEfmt fakebody" > "$1"; while :; do sleep 1; done`,
+			"sh", out)
+	})
+
+	if err := r.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	exitCh := r.UnexpectedExit()
+	time.Sleep(50 * time.Millisecond)
+
+	if _, err := r.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	select {
+	case err, ok := <-exitCh:
+		if ok && err != nil {
+			t.Fatalf("normal Stop fired UnexpectedExit: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("UnexpectedExit channel was not closed after normal Stop")
+	}
+}
+
+func TestParecRecorderDirSelector(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	calls := 0
+
+	r := NewParecRecorder("")
+	r.SetDirSelector(func() (string, error) {
+		calls++
+		if calls == 1 {
+			return dir1, nil
+		}
+		if calls == 2 {
+			return dir2, nil
+		}
+		return "", errors.New("all disks full")
+	})
+	r.SetCommand(func(out string) *exec.Cmd {
+		return exec.Command("sh", "-c",
+			`trap 'exit 0' INT; printf "RIFF....WAVEfmt fakebody" > "$1"; while :; do sleep 1; done`,
+			"sh", out)
+	})
+
+	for i, wantDir := range []string{dir1, dir2} {
+		if err := r.Start(t.Context()); err != nil {
+			t.Fatalf("Start #%d: %v", i+1, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		wav, err := r.Stop()
+		if err != nil {
+			t.Fatalf("Stop #%d: %v", i+1, err)
+		}
+		if filepath.Dir(wav) != wantDir {
+			t.Fatalf("recording #%d landed in %q, want %q", i+1, filepath.Dir(wav), wantDir)
+		}
+	}
+
+	if err := r.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "all disks full") {
+		t.Fatalf("Start #3 = %v, want selector error", err)
 	}
 }
