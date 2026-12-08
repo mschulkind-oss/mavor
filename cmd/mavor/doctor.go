@@ -248,8 +248,12 @@ func modelInstalled(path string) bool {
 }
 
 func isModelInstalled(cfg config.Config, name, path string) bool {
-	if models.RuntimeFor(name) == models.RuntimeLlama {
+	switch models.RuntimeFor(name) {
+	case models.RuntimeLlama:
 		_, _, err := speech.LlamaModelPaths(cfg.Paths.Models, name)
+		return err == nil
+	case models.RuntimeCrisp:
+		_, err := speech.CrispModelPath(cfg.Paths.Models, name)
 		return err == nil
 	}
 	return modelInstalled(path)
@@ -263,6 +267,8 @@ func installedModelPath(cfg config.Config, name string) string {
 		return speech.WhisperModelPath(cfg.Paths.Models, name)
 	case models.RuntimeLlama:
 		return speech.LlamaModelDir(cfg.Paths.Models, name)
+	case models.RuntimeCrisp:
+		return speech.CrispModelDir(cfg.Paths.Models, name)
 	}
 	dir := name
 	if spec, ok := models.Lookup(name); ok && spec.TargetDir != "" {
@@ -302,6 +308,12 @@ func getMissingTools(cfg config.Config) []string {
 		if cfg.Advanced.Server == "" {
 			if _, err := exec.LookPath("llama-server"); err != nil {
 				missing = append(missing, "llama-server")
+			}
+		}
+	case models.RuntimeCrisp:
+		if cfg.Advanced.Server == "" {
+			if _, err := exec.LookPath("crispasr"); err != nil {
+				missing = append(missing, "crispasr")
 			}
 		}
 	}
@@ -696,6 +708,10 @@ func checkRuntime() (bool, string) {
 		if sel.Runtime == models.RuntimeLlama {
 			if _, err := exec.LookPath("llama-server"); err != nil {
 				return false, msg + " — llama-server is not in $PATH (fix: install llama.cpp / llama-cpp-vulkan, or set advanced.server)"
+			}
+		} else if sel.Runtime == models.RuntimeCrisp {
+			if _, err := exec.LookPath("crispasr"); err != nil {
+				return false, msg + " — crispasr is not in $PATH (fix: build/install CrispASR, or set advanced.server)"
 			}
 		} else if _, err := exec.LookPath("whisper-server"); err != nil {
 			return false, msg + " — whisper-server is not in $PATH (fix: install whisper.cpp, or set advanced.placement = \"subprocess\")"

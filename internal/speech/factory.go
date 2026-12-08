@@ -86,6 +86,17 @@ func Resolve(cfg config.Config) (Resolution, error) {
 		}
 		res.ModelPath = mp
 		res.MMProjPath = mmproj
+	case models.RuntimeCrisp:
+		if sel.Placement == models.PlacementRemote {
+			return res, nil
+		}
+		mp, err := CrispModelPath(cfg.Paths.Models, cfg.Model)
+		if err != nil {
+			return Resolution{}, fmt.Errorf(
+				"speech: model %q not found under %s — run `mavor models pull %s`, or `mavor setup` to install everything this config names: %w",
+				cfg.Model, CrispModelDir(cfg.Paths.Models, cfg.Model), cfg.Model, err)
+		}
+		res.ModelPath = mp
 	default:
 		dir, err := ResolveSherpaModelDir(cfg)
 		if err != nil {
@@ -205,6 +216,31 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 	}
 
 	if res.Runtime == models.RuntimeLlama {
+		if res.Runtime == models.RuntimeCrisp {
+			switch res.Placement {
+			case models.PlacementRemote:
+				st := NewServerTranscriber(res.Server)
+				st.Model = cfg.Model
+				st.Logger = logger
+				return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+
+			case models.PlacementLocalServer:
+				st := NewServerTranscriber("")
+				st.Model = cfg.Model
+				st.Logger = logger
+				st.Supervisor = NewSupervisor(SupervisorConfig{
+					ModelPath:        res.ModelPath,
+					Threads:          cfg.Advanced.Threads,
+					NoGPU:            cfg.GPUOff(),
+					AllowCPUFallback: cfg.Advanced.CPUFallback,
+					HealthPath:       "/health",
+					CommandFunc:      CrispServerCommand,
+					Logger:           logger,
+				})
+				return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+			}
+		}
+
 		switch res.Placement {
 		case models.PlacementRemote:
 			lt := NewLlamaTranscriber(res.Server)
@@ -231,6 +267,31 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 				Logger:           logger,
 			})
 			return WrapChunking(lt, cfg.Advanced.Chunking, logger), nil
+		}
+	}
+
+	if res.Runtime == models.RuntimeCrisp {
+		switch res.Placement {
+		case models.PlacementRemote:
+			st := NewServerTranscriber(res.Server)
+			st.Model = cfg.Model
+			st.Logger = logger
+			return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+
+		case models.PlacementLocalServer:
+			st := NewServerTranscriber("")
+			st.Model = cfg.Model
+			st.Logger = logger
+			st.Supervisor = NewSupervisor(SupervisorConfig{
+				ModelPath:        res.ModelPath,
+				Threads:          cfg.Advanced.Threads,
+				NoGPU:            cfg.GPUOff(),
+				AllowCPUFallback: cfg.Advanced.CPUFallback,
+				HealthPath:       "/health",
+				CommandFunc:      CrispServerCommand,
+				Logger:           logger,
+			})
+			return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
 		}
 	}
 

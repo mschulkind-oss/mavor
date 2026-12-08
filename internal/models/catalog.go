@@ -18,12 +18,12 @@ import (
 // how to unpack it, and the properties a user picks between when choosing one.
 type KnownModel struct {
 	Name        string // canonical name, as typed to `mavor models pull`
-	Engine      string // "whisper", "sherpa", or "llama"
-	Family      string // "Whisper", "Granite", "Voxtral", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer", "Qwen3"
+	Engine      string // "whisper", "sherpa", "llama", or "crisp"
+	Family      string // "Whisper", "Granite", "Voxtral", "Qwen3", "Gemma", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer"
 	Description string
 	URL         string
 	Format      string // "raw", "tar.bz2", "tar.gz", "tgz", "tar"
-	TargetDir   string // subfolder under model_dir/sherpa/ or model_dir/llama/
+	TargetDir   string // subfolder under model_dir/sherpa/, model_dir/llama/, or model_dir/crisp/
 
 	// Filename is the name a whisper model has in the model cache (or the
 	// primary GGUF weights file inside TargetDir for a llama model): the
@@ -473,6 +473,30 @@ var Catalog = []KnownModel{
 		Speed:        "slow",
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
+	{
+		Name:   "cohere-transcribe-2.0",
+		Engine: "crisp", Family: "Cohere",
+		Description:  "Cohere Transcribe 2.0 (Q4_K GGUF) — 14 languages via CrispASR",
+		URL:          "https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF/resolve/main/cohere-transcribe-2-q4_k.gguf",
+		Filename:     "cohere-transcribe-2-q4_k.gguf",
+		Format:       "raw",
+		DownloadSize: 1251917792,
+		Languages:    "multi (14)",
+		Speed:        "fast",
+		Vocabulary:   "none — Cohere Transcribe 2 does not take a vocabulary prompt",
+	},
+	{
+		Name:   "cohere-transcribe-2.0-nano",
+		Engine: "crisp", Family: "Cohere",
+		Description:  "Cohere Transcribe 2.0 Nano (Q8_0 GGUF, 450M) — 14 languages via CrispASR",
+		URL:          "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q8_0.gguf",
+		Filename:     "cohere-transcribe-2-nano-q8_0.gguf",
+		Format:       "raw",
+		DownloadSize: 504498240,
+		Languages:    "multi (14)",
+		Speed:        "very fast",
+		Vocabulary:   "none — Cohere Transcribe 2 does not take a vocabulary prompt",
+	},
 
 	// ---- Useful Sensors Moonshine (sherpa-onnx) ----------------------------
 	{
@@ -615,6 +639,8 @@ var Catalog = []KnownModel{
 
 	// ---- Multimodal Audio LLMs (GGUF / llama.cpp) --------------------------
 	// Served via a supervised warm llama-server (`-m <model> --mmproj <proj>`).
+	// Note: bosonai/higgs-audio-v3-stt-GGUF awaits a llama.cpp release
+	// supporting the `higgs_audio` multimodal projector.
 	{
 		Name:   "granite-speech-5.0-2b",
 		Engine: "llama", Family: "Granite",
@@ -660,6 +686,36 @@ var Catalog = []KnownModel{
 		LlamaProtocol:  "realtime",
 		Vocabulary:     "none — Voxtral Realtime takes no prompt in llama.cpp",
 	},
+	{
+		Name:   "qwen3-asr-1.7b",
+		Engine: "llama", Family: "Qwen3",
+		Description:    "Alibaba Qwen3-ASR 1.7B (Q8_0 + Q8_0 projector) — high-accuracy multilingual ASR via llama.cpp",
+		URL:            "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf",
+		Filename:       "Qwen3-ASR-1.7B-Q8_0.gguf",
+		MMProjURL:      "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+		MMProjFilename: "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+		Format:         "raw",
+		DownloadSize:   2520744608, // 2165035232 + 355709376
+		Languages:      "multi (30+)",
+		Speed:          "moderate",
+		LlamaProtocol:  "chat",
+		Vocabulary:     "prompt — the [vocabulary] table is appended to the llama.cpp transcription instruction",
+	},
+	{
+		Name:   "gemma-4-e2b",
+		Engine: "llama", Family: "Gemma",
+		Description:    "Google Gemma 4 E2B IT (Q4_0 + Q8_0 projector) — multimodal audio-LLM via llama.cpp",
+		URL:            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf",
+		Filename:       "gemma-4-E2B-it-Q4_0.gguf",
+		MMProjURL:      "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf",
+		MMProjFilename: "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+		Format:         "raw",
+		DownloadSize:   3398849280, // 2841481184 + 557368096
+		Languages:      "multi",
+		Speed:          "moderate",
+		LlamaProtocol:  "chat",
+		Vocabulary:     "prompt — the [vocabulary] table is appended to the llama.cpp transcription instruction",
+	},
 }
 
 // index maps the catalog by name by name. There is exactly one name per
@@ -675,7 +731,7 @@ func buildIndex() map[string]KnownModel {
 		// because that is what speech.ResolveSherpaModelDir looks for. An
 		// entry that was renamed after the download already existed pins
 		// TargetDir itself, and keeps the directory it had.
-		if (spec.Engine == "sherpa" || spec.Engine == "llama") && spec.TargetDir == "" {
+		if (spec.Engine == "sherpa" || spec.Engine == "llama" || spec.Engine == "crisp") && spec.TargetDir == "" {
 			spec.TargetDir = spec.Name
 		}
 		m[spec.Name] = spec

@@ -76,6 +76,8 @@ func TestBackendLabelDistinguishesBuildsAndModes(t *testing.T) {
 		{backend{Engine: "sherpa", Device: "cpu", Mode: "streaming"}, "sherpa / cpu / streaming"},
 		{backend{Engine: "llama-server", Device: "cpu", Mode: "batch"}, "llama-server / cpu"},
 		{backend{Engine: "llama-server", Device: "gpu", Mode: "batch"}, "llama-server / gpu"},
+		{backend{Engine: "crispasr", Device: "cpu", Mode: "batch"}, "crispasr / cpu"},
+		{backend{Engine: "crispasr", Device: "gpu", Mode: "batch"}, "crispasr / gpu"},
 	}
 	for _, c := range cases {
 		if got := c.b.label(); got != c.want {
@@ -114,6 +116,17 @@ Available devices:
 	gotCPU := parseLlamaBackends(cpuOnly)
 	if hasGPUBackend(gotCPU) {
 		t.Errorf("parseLlamaBackends falsely detected GPU backend in %v", gotCPU)
+	}
+}
+
+func TestParseCrispBackendsDetectsVulkanAndCPUOnly(t *testing.T) {
+	got := parseCrispBackends("crispasr v0.8.57 (vulkan)")
+	if !hasGPUBackend(got) {
+		t.Errorf("parseCrispBackends did not detect GPU backend in %v", got)
+	}
+	gotCPU := parseCrispBackends("crispasr v0.8.57 (cpu)")
+	if hasGPUBackend(gotCPU) {
+		t.Errorf("parseCrispBackends falsely detected GPU backend in %v", gotCPU)
 	}
 }
 

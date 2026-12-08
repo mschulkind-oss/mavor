@@ -53,6 +53,7 @@ func checkVocabulary() (bool, string) {
 	}
 
 	msg := fmt.Sprintf("%d phrase(s) → %s", len(vocab.Phrases), vocabularyMechanism(cfg, vocab))
+
 	known, inCatalog := models.Lookup(cfg.Model)
 	usesBoost := models.RuntimeFor(cfg.Model) == models.RuntimeSherpa && (!inCatalog || known.Transducer)
 	if usesBoost && vocab.Boost > boostLikelyToInsert {
@@ -77,6 +78,10 @@ func vocabularyMechanism(cfg config.Config, vocab speech.Vocabulary) string {
 				dropped, speech.WhisperPromptTokenCap, len(kept))
 		}
 		return s
+	}
+
+	if rt == models.RuntimeCrisp {
+		return fmt.Sprintf("nothing: %q runs on CrispASR without a vocabulary prompt, so the phrases are ignored", cfg.Model)
 	}
 
 	known, inCatalog := models.Lookup(cfg.Model)

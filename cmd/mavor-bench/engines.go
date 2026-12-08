@@ -17,7 +17,7 @@ import (
 // models that stream" are both questions the JSON has to answer without
 // string-matching a display name.
 type backend struct {
-	Engine string `json:"engine"` // "whisper-cli", "sherpa", or "llama-server"
+	Engine string `json:"engine"` // "whisper-cli", "sherpa", "llama-server", or "crispasr"
 	Device string `json:"device"` // "cpu" or "gpu"
 	Mode   string `json:"mode"`   // "batch" or "streaming"
 
@@ -325,4 +325,51 @@ func parseLlamaBackends(out string) []string {
 		}
 	}
 	return found
+}
+
+// crispRunner drives `crispasr --server` on either CPU (--no-gpu) or GPU.
+type crispRunner struct {
+	binary  string
+	device  string
+	threads int
+}
+
+func (c crispRunner) env() []string {
+	return append(os.Environ(), vulkanEnv()...)
+}
+
+func (c crispRunner) backends() []string {
+	cmd := exec.Command(c.binary, "--version")
+	cmd.Env = c.env()
+	out, _ := cmd.CombinedOutput()
+	return parseCrispBackends(string(out))
+}
+
+func parseCrispBackends(out string) []string {
+	seen := map[string]bool{}
+	var found []string
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		found = append(found, name)
+	}
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "vulkan") {
+		add("Vulkan")
+	}
+	if strings.Contains(lower, "cuda") {
+		add("CUDA")
+	}
+	if strings.Contains(lower, "hip") || strings.Contains(lower, "rocm") {
+		add("ROCm")
+	}
+	if strings.Contains(lower, "metal") {
+		add("Metal")
+	}
+	if len(found) > 0 {
+		return found
+	}
+	return parseLlamaBackends(out)
 }

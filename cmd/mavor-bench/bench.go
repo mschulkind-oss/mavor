@@ -198,6 +198,70 @@ func benchLlama(ctx context.Context, l llamaRunner, m catalogModel, modelDir str
 	return res
 }
 
+// benchCrisp starts one supervised `crispasr --server` instance, times startup
+// as LoadMS, and runs o.runs warm inferences against it.
+func benchCrisp(ctx context.Context, c crispRunner, m catalogModel, modelDir string, o options, reference string, audioSec float64) runResult {
+	res := runResult{
+		Model:   m.Name,
+		Family:  m.Family,
+		Backend: backend{Engine: "crispasr", Device: c.device, Mode: "batch", Binary: c.binary},
+	}
+
+	modelPath, err := speech.CrispModelPath(modelDir, m.Name)
+	if err != nil {
+		res.Failed, res.Error = true, err.Error()
+		return res
+	}
+
+	st := speech.NewServerTranscriber("")
+	st.Model = m.Name
+	st.Supervisor = speech.NewSupervisor(speech.SupervisorConfig{
+		BinaryPath: c.binary,
+		ModelPath:  modelPath,
+		Threads:    c.threads,
+		NoGPU:      c.device == "cpu",
+		HealthPath: "/health",
+		CommandFunc: func(ctx context.Context, cfg speech.SupervisorConfig) *exec.Cmd {
+			cmd := speech.CrispServerCommand(ctx, cfg)
+			cmd.Env = c.env()
+			return cmd
+		},
+	})
+	defer func() { _ = st.Close() }()
+
+	startLoad := time.Now()
+	loadCtx, loadCancel := context.WithTimeout(ctx, o.timeout)
+	loadErr := st.Start(loadCtx)
+	loadCancel()
+	if loadErr != nil {
+		res.Failed, res.Error = true, loadErr.Error()
+		return res
+	}
+	res.LoadMS = float64(time.Since(startLoad)) / float64(time.Millisecond)
+
+	var times []float64
+	var text string
+	for i := 0; i < o.runs; i++ {
+		runCtx, cancel := context.WithTimeout(ctx, o.timeout)
+		t0 := time.Now()
+		out, err := st.Transcribe(runCtx, o.audio)
+		elapsed := time.Since(t0)
+		cancel()
+		if err != nil {
+			res.Failed, res.Error = true, err.Error()
+			return res
+		}
+		times = append(times, float64(elapsed)/float64(time.Millisecond))
+		text = out
+	}
+
+	res.Runs = len(times)
+	res.TotalMS = median(times)
+	res.RTF = res.TotalMS / 1000 / audioSec
+	scoreAccuracy(&res, reference, text)
+	return res
+}
+
 // scoreAccuracy fills the accuracy columns from one transcript. It is
 // separate from the timing loop so that every backend is scored by identical
 // code — a per-engine scoring path is how two engines end up with numbers

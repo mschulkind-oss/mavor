@@ -144,3 +144,14 @@ func TestVocabularyCheckReportsLlamaPromptOrRealtimeIgnored(t *testing.T) {
 		t.Errorf("msg = %q, want realtime prompt ignored note", msg)
 	}
 }
+
+func TestVocabularyCheckReportsCrispIgnored(t *testing.T) {
+	writeVocabConfig(t, "model = \"cohere-transcribe-2.0\"\n\n[vocabulary]\nwords = [\"mavor\"]\n")
+	ok, msg := checkVocabulary()
+	if !ok {
+		t.Errorf("crisp model failed check: %s", msg)
+	}
+	if !strings.Contains(msg, "CrispASR") || !strings.Contains(msg, "ignored") {
+		t.Errorf("msg = %q, want CrispASR ignored note", msg)
+	}
+}

@@ -203,6 +203,7 @@ func TestEveryCatalogNameBeginsWithItsFamily(t *testing.T) {
 		"Qwen3":      {"qwen3-"},
 		"Granite":    {"granite-"},
 		"Voxtral":    {"voxtral-"},
+		"Gemma":      {"gemma-"},
 	}
 
 	for _, m := range models.Catalog {
@@ -442,7 +443,7 @@ func TestCatalogEntriesCarryTheirProperties(t *testing.T) {
 		if m.Description == "" {
 			t.Errorf("model %q has no Description", m.Name)
 		}
-		if m.Engine != "whisper" && m.Engine != "sherpa" && m.Engine != "llama" {
+		if m.Engine != "whisper" && m.Engine != "sherpa" && m.Engine != "llama" && m.Engine != "crisp" {
 			t.Errorf("model %q has invalid engine %q", m.Name, m.Engine)
 		}
 		if !strings.HasPrefix(m.URL, "https://") {

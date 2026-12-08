@@ -10,18 +10,22 @@ import (
 // library loads a model.
 func TestRuntimeIsReadOffTheCatalog(t *testing.T) {
 	for name, want := range map[string]Runtime{
-		"whisper-tiny.en":          RuntimeWhisper,
-		"whisper-base.en":          RuntimeWhisper,
-		"whisper-large-v3-turbo":   RuntimeWhisper,
-		"whisper-distil-large-v3":  RuntimeWhisper,
-		"parakeet-tdt-0.6b":        RuntimeSherpa,
-		"moonshine-tiny":           RuntimeSherpa,
-		"zipformer-streaming":      RuntimeSherpa,
-		"sensevoice-small":         RuntimeSherpa,
-		"canary-1b":                RuntimeSherpa,
-		"granite-speech-5.0-2b":    RuntimeLlama,
-		"voxtral-mini-3b":          RuntimeLlama,
-		"voxtral-mini-4b-realtime": RuntimeLlama,
+		"whisper-tiny.en":            RuntimeWhisper,
+		"whisper-base.en":            RuntimeWhisper,
+		"whisper-large-v3-turbo":     RuntimeWhisper,
+		"whisper-distil-large-v3":    RuntimeWhisper,
+		"parakeet-tdt-0.6b":          RuntimeSherpa,
+		"moonshine-tiny":             RuntimeSherpa,
+		"zipformer-streaming":        RuntimeSherpa,
+		"sensevoice-small":           RuntimeSherpa,
+		"canary-1b":                  RuntimeSherpa,
+		"granite-speech-5.0-2b":      RuntimeLlama,
+		"voxtral-mini-3b":            RuntimeLlama,
+		"voxtral-mini-4b-realtime":   RuntimeLlama,
+		"qwen3-asr-1.7b":             RuntimeLlama,
+		"gemma-4-e2b":                RuntimeLlama,
+		"cohere-transcribe-2.0":      RuntimeCrisp,
+		"cohere-transcribe-2.0-nano": RuntimeCrisp,
 	} {
 		if got := RuntimeFor(name); got != want {
 			t.Errorf("RuntimeFor(%q) = %q, want %q", name, got, want)
@@ -34,7 +38,7 @@ func TestRuntimeIsReadOffTheCatalog(t *testing.T) {
 func TestEveryCatalogModelHasARuntime(t *testing.T) {
 	for _, m := range Catalog {
 		switch got := RuntimeFor(m.Name); got {
-		case RuntimeWhisper, RuntimeSherpa, RuntimeLlama:
+		case RuntimeWhisper, RuntimeSherpa, RuntimeLlama, RuntimeCrisp:
 		default:
 			t.Errorf("RuntimeFor(%q) = %q, which is not a known runtime", m.Name, got)
 		}
@@ -75,12 +79,20 @@ func TestDefaultPlacementsAreThePerRuntimeOnes(t *testing.T) {
 	if llama.Placement != PlacementLocalServer {
 		t.Errorf("llama default placement = %q, want %q", llama.Placement, PlacementLocalServer)
 	}
+
+	crisp, err := Select("cohere-transcribe-2.0", "auto", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if crisp.Placement != PlacementLocalServer {
+		t.Errorf("crisp default placement = %q, want %q", crisp.Placement, PlacementLocalServer)
+	}
 }
 
 // An empty placement is the same as "auto": a config that never mentioned the
 // key must behave like one that set it to the default.
 func TestEmptyPlacementIsAuto(t *testing.T) {
-	for _, model := range []string{"whisper-base.en", "parakeet-tdt-0.6b", "granite-speech-5.0-2b"} {
+	for _, model := range []string{"whisper-base.en", "parakeet-tdt-0.6b", "granite-speech-5.0-2b", "cohere-transcribe-2.0"} {
 		empty, err := Select(model, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -113,6 +125,12 @@ func TestSubprocessIsAvailableOnlyForWhisper(t *testing.T) {
 	if _, err := Select("granite-speech-5.0-2b", "subprocess", ""); err == nil {
 		t.Error("subprocess on a llama model was accepted")
 	} else if !strings.Contains(err.Error(), "granite-speech-5.0-2b") {
+		t.Errorf("error %q does not name the model it refused", err)
+	}
+
+	if _, err := Select("cohere-transcribe-2.0", "subprocess", ""); err == nil {
+		t.Error("subprocess on a crisp model was accepted")
+	} else if !strings.Contains(err.Error(), "cohere-transcribe-2.0") {
 		t.Errorf("error %q does not name the model it refused", err)
 	}
 }

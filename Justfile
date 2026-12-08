@@ -274,6 +274,42 @@ bench-gpu-build version="v1.9.2":
     echo "built {{bench_gpu_bin}}/whisper-cli"
     echo "verify it sees your GPU with: LD_LIBRARY_PATH={{bench_gpu_bin}} {{bench_gpu_bin}}/whisper-cli"
 
+# Build the Vulkan-enabled CrispASR binary (for Cohere Transcribe 2 and other GGUF models).
+crisp-gpu-build version="v0.8.57":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{bench_gpu_dir}}/CrispASR"
+    mkdir -p "{{bench_gpu_dir}}"
+    if [ ! -d "$src/.git" ]; then
+        git clone --depth 1 --branch {{version}} https://github.com/CrispStrobe/CrispASR "$src"
+    fi
+    if [ ! -f "$src/ggml/CMakeLists.txt" ]; then
+        ggml_sha=$(git -C "$src" ls-tree HEAD ggml | awk '{print $3}')
+        rm -rf "$src/ggml"
+        git clone https://github.com/CrispStrobe/ggml.git "$src/ggml"
+        git -C "$src/ggml" checkout "$ggml_sha"
+    fi
+    if [ ! -f "$src/third_party/c2pa-audio/src/sha256.h" ]; then
+        c2pa_sha=$(git -C "$src" ls-tree HEAD third_party/c2pa-audio | awk '{print $3}')
+        rm -rf "$src/third_party/c2pa-audio"
+        git clone https://github.com/CrispStrobe/c2pa-audio.git "$src/third_party/c2pa-audio"
+        git -C "$src/third_party/c2pa-audio" checkout "$c2pa_sha"
+    fi
+    prefix_args=()
+    if command -v nix-build >/dev/null 2>&1; then
+        spirv=$(ls -d /nix/store/*-spirv-headers-* 2>/dev/null | grep -v '\.drv$' | head -1 || true)
+        if [ -n "$spirv" ]; then
+            prefix_args=(-DCMAKE_PREFIX_PATH="$spirv" -DCMAKE_CXX_FLAGS="-I$spirv/include")
+        fi
+    fi
+    cmake -S "$src" -B "$src/build-vulkan" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF -DGGML_CCACHE=OFF \
+        "${prefix_args[@]}"
+    cmake --build "$src/build-vulkan" -j "$(nproc)" --target crispasr
+    mkdir -p "${HOME}/.local/bin"
+    install -m 0755 "$src/build-vulkan/bin/crispasr" "${HOME}/.local/bin/crispasr"
+    echo "built and installed ${HOME}/.local/bin/crispasr"
+
 # Cut a release: verify, tag, push. release.yml takes it from there.
 release version:
     #!/usr/bin/env bash

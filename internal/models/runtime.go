@@ -14,6 +14,8 @@ const (
 	RuntimeSherpa Runtime = "sherpa-onnx"
 	// RuntimeLlama is llama.cpp, which serves GGUF multimodal audio-LLMs over HTTP/WebSocket.
 	RuntimeLlama Runtime = "llama.cpp"
+	// RuntimeCrisp is CrispASR, which serves GGML/GGUF speech models over HTTP.
+	RuntimeCrisp Runtime = "crispasr"
 )
 
 // Placement is where the runtime executes relative to the daemon process. It
@@ -48,6 +50,8 @@ func RuntimeFor(name string) Runtime {
 			return RuntimeWhisper
 		case "llama":
 			return RuntimeLlama
+		case "crisp":
+			return RuntimeCrisp
 		}
 	}
 	return RuntimeSherpa
@@ -95,7 +99,7 @@ func Select(model, placement, server string) (Selection, error) {
 	}
 
 	if server != "" {
-		if rt != RuntimeWhisper && rt != RuntimeLlama {
+		if rt != RuntimeWhisper && rt != RuntimeLlama && rt != RuntimeCrisp {
 			return Selection{}, fmt.Errorf(
 				"models: advanced.server names an HTTP transcription server, which model %q cannot use — it runs on %s, and mavor has no remote placement for it",
 				model, rt)
@@ -128,6 +132,9 @@ func Select(model, placement, server string) (Selection, error) {
 	case RuntimeLlama:
 		sel.Placement = PlacementLocalServer
 		sel.Reason = "llama.cpp models run in a supervised warm llama-server"
+	case RuntimeCrisp:
+		sel.Placement = PlacementLocalServer
+		sel.Reason = "crispasr models run in a supervised warm crispasr server"
 	default:
 		sel.Placement = PlacementInProcess
 		sel.Reason = "sherpa models are linked into the daemon and stay resident"

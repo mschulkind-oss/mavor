@@ -154,6 +154,44 @@ func resolveLlamaBackends(startup, ldd string) []string {
 	return detectGPUBackends(ldd)
 }
 
+// crispGPUBackends probes crispasr for GPU backends via `--version` and `ldd`.
+func crispGPUBackends() []string {
+	path, err := exec.LookPath("crispasr")
+	if err != nil {
+		return nil
+	}
+	versionOut, _ := exec.Command(path, "--version").CombinedOutput()
+	ldd, _ := exec.Command("ldd", path).CombinedOutput()
+	return resolveCrispBackends(string(versionOut), string(ldd))
+}
+
+func resolveCrispBackends(versionOut, ldd string) []string {
+	var found []string
+	add := func(name string) {
+		if !slices.Contains(found, name) {
+			found = append(found, name)
+		}
+	}
+	lower := strings.ToLower(versionOut)
+	if strings.Contains(lower, "vulkan") {
+		add("vulkan")
+	}
+	if strings.Contains(lower, "cuda") {
+		add("cuda")
+	}
+	if strings.Contains(lower, "hip") || strings.Contains(lower, "rocm") {
+		add("rocm")
+	}
+	if strings.Contains(lower, "metal") {
+		add("metal")
+	}
+	if len(found) > 0 {
+		sort.Strings(found)
+		return found
+	}
+	return resolveLlamaBackends(versionOut, ldd)
+}
+
 // gpuDevices lists the GPU devices this machine exposes. A linked backend with
 // no device behind it still means CPU execution.
 func gpuDevices() []string {
@@ -182,10 +220,14 @@ func gpuDevices() []string {
 // checkGPU is the doctor entry point.
 func checkGPU() (bool, string) {
 	cfg, _ := config.Load("")
-	if models.RuntimeFor(cfg.Model) == models.RuntimeLlama {
+	switch models.RuntimeFor(cfg.Model) {
+	case models.RuntimeLlama:
 		return gpuReport(cfg, llamaGPUBackends(), gpuDevices())
+	case models.RuntimeCrisp:
+		return gpuReport(cfg, crispGPUBackends(), gpuDevices())
+	default:
+		return gpuReport(cfg, whisperGPUBackends(), gpuDevices())
 	}
-	return gpuReport(cfg, whisperGPUBackends(), gpuDevices())
 }
 
 // gpuReport turns the model's runtime, the backends ggml actually loaded,
@@ -197,6 +239,11 @@ func gpuReport(cfg config.Config, backends, devices []string) (bool, string) {
 	if models.RuntimeFor(cfg.Model) == models.RuntimeLlama {
 		return ggmlGPUReport(cfg, "llama-server", "-ngl 0",
 			"llama-server was not found or loaded no GPU backend — install llama-cpp-vulkan for acceleration",
+			backends, devices)
+	}
+	if models.RuntimeFor(cfg.Model) == models.RuntimeCrisp {
+		return ggmlGPUReport(cfg, "crispasr", "--no-gpu",
+			"crispasr was not found or loaded no GPU backend — install/build CrispASR with Vulkan or CUDA for acceleration",
 			backends, devices)
 	}
 	return ggmlGPUReport(cfg, "whisper-cli", "-ng",
@@ -265,6 +312,9 @@ type gpuAvailability struct {
 	// llamaBackend is the GPU backend llama.cpp actually loaded, or ""
 	// when llama-server is missing or loaded none.
 	llamaBackend string
+	// crispBackend is the GPU backend CrispASR actually loaded, or ""
+	// when crispasr is missing or loaded none.
+	crispBackend string
 	// devices counts the render nodes visible to this process. A backend
 	// with no device still transcribes on the CPU.
 	devices int
@@ -277,6 +327,9 @@ func detectGPUAvailability() gpuAvailability {
 	}
 	if backends := llamaGPUBackends(); len(backends) > 0 {
 		a.llamaBackend = strings.Join(backends, "+")
+	}
+	if backends := crispGPUBackends(); len(backends) > 0 {
+		a.crispBackend = strings.Join(backends, "+")
 	}
 	return a
 }
@@ -298,6 +351,11 @@ func (a gpuAvailability) forEngine(engine string) string {
 			return "no"
 		}
 		return a.llamaBackend
+	case "crisp":
+		if a.crispBackend == "" || a.devices == 0 {
+			return "no"
+		}
+		return a.crispBackend
 	default:
 		if a.whisperBackend == "" || a.devices == 0 {
 			return "no"
@@ -313,6 +371,9 @@ func (a gpuAvailability) footnote() string {
 	llamaNote := " llama models run CPU-only unless llama-server has a GPU backend."
 	if a.llamaBackend != "" && a.devices > 0 {
 		llamaNote = fmt.Sprintf(" llama models use the %s backend via llama-server.", a.llamaBackend)
+	}
+	if a.crispBackend != "" && a.devices > 0 {
+		llamaNote += fmt.Sprintf(" crisp models use the %s backend via crispasr.", a.crispBackend)
 	}
 	switch {
 	case a.whisperBackend == "":

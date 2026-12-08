@@ -92,4 +92,10 @@ func TestGPUDetailBlamesTheRightThing(t *testing.T) {
 	if got := gpuDetail(gpuAvailability{devices: 1}, "llama"); !strings.Contains(got, "llama-server") {
 		t.Errorf("llama no-backend detail = %q, want it to name llama-server", got)
 	}
+	if got := gpuDetail(gpuAvailability{crispBackend: "vulkan", devices: 1}, "crisp"); !strings.Contains(got, "CrispASR") {
+		t.Errorf("crisp detail = %q, want it to name CrispASR", got)
+	}
+	if got := gpuDetail(gpuAvailability{devices: 1}, "crisp"); !strings.Contains(got, "crispasr") {
+		t.Errorf("crisp no-backend detail = %q, want it to name crispasr", got)
+	}
 }

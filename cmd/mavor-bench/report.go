@@ -36,6 +36,7 @@ type report struct {
 	WhisperCPUBackends []string `json:"whisper_cpu_backends,omitempty"`
 	WhisperGPUBackends []string `json:"whisper_gpu_backends,omitempty"`
 	LlamaBackends      []string `json:"llama_backends,omitempty"`
+	CrispBackends      []string `json:"crisp_backends,omitempty"`
 
 	Results      []runResult `json:"results"`
 	NotInstalled []string    `json:"not_installed,omitempty"`
@@ -148,6 +149,9 @@ func writeRunContext(b *strings.Builder, r *report) {
 	}
 	if len(r.LlamaBackends) > 0 {
 		row("llama-server loads", "`"+strings.Join(r.LlamaBackends, "`, `")+"`")
+	}
+	if len(r.CrispBackends) > 0 {
+		row("crispasr loads", "`"+strings.Join(r.CrispBackends, "`, `")+"`")
 	}
 	b.WriteString("\n")
 }

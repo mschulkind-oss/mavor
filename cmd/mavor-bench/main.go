@@ -53,6 +53,7 @@ type options struct {
 	gpuBin     string
 	gpuLibPath string
 	llamaBin   string
+	crispBin   string
 	only       string
 	runs       int
 	threads    int
@@ -62,6 +63,7 @@ type options struct {
 	skipGPU    bool
 	skipSherpa bool
 	skipLlama  bool
+	skipCrisp  bool
 	render     bool
 
 	threadSweep string
@@ -97,6 +99,7 @@ func run() error {
 	flag.StringVar(&o.gpuBin, "whisper-gpu", "", "whisper.cpp binary with a GPU backend; empty skips the GPU column")
 	flag.StringVar(&o.gpuLibPath, "whisper-gpu-libs", "", "directory of the GPU build's ggml backends (default: alongside the binary)")
 	flag.StringVar(&o.llamaBin, "llama-bin", "llama-server", "llama.cpp server binary for GGUF audio-LLM models")
+	flag.StringVar(&o.crispBin, "crisp-bin", "crispasr", "CrispASR binary for GGUF/GGML speech models")
 	flag.StringVar(&o.only, "models", "", "comma-separated model names to run (default: every installed model)")
 	flag.IntVar(&o.runs, "runs", 3, "timed runs per cell; the report takes the median")
 	flag.IntVar(&o.threads, "threads", runtime.NumCPU()/2, "CPU threads per transcription")
@@ -106,6 +109,7 @@ func run() error {
 	flag.BoolVar(&o.skipGPU, "no-gpu", false, "skip the GPU column even if a GPU build was given")
 	flag.BoolVar(&o.skipSherpa, "no-sherpa", false, "skip the sherpa engines even if built in")
 	flag.BoolVar(&o.skipLlama, "no-llama", false, "skip the llama-server engine even if on PATH")
+	flag.BoolVar(&o.skipCrisp, "no-crisp", false, "skip the crispasr engine even if on PATH")
 	flag.StringVar(&o.threadSweep, "thread-sweep", "2,4,6,8", "thread counts for the thread-scaling table; empty skips it")
 	flag.StringVar(&o.sweepModels, "sweep-models", "whisper-tiny.en,whisper-base.en,whisper-small.en", "models the thread and warm-server sweeps run over")
 	flag.BoolVar(&o.skipWarmSrv, "no-warm-server", false, "skip the warm whisper-server comparison")
@@ -268,6 +272,38 @@ func run() error {
 		}
 	}
 
+	// Decide which crispasr runners (CPU / GPU) can run honestly.
+	var crispRunners []crispRunner
+	switch {
+	case o.skipCrisp:
+		report.Skipped = append(report.Skipped, skipNote{"crispasr", "disabled with -no-crisp"})
+	default:
+		if _, err := exec.LookPath(o.crispBin); err != nil {
+			report.Skipped = append(report.Skipped, skipNote{"crispasr", fmt.Sprintf("%s not found on PATH", o.crispBin)})
+		} else {
+			crispCPU := crispRunner{binary: o.crispBin, device: "cpu", threads: o.threads}
+			report.CrispBackends = crispCPU.backends()
+			crispRunners = append(crispRunners, crispCPU)
+
+			switch {
+			case o.skipGPU:
+				report.Skipped = append(report.Skipped, skipNote{"crispasr / gpu", "disabled with -no-gpu"})
+			case !hasGPUBackend(report.CrispBackends):
+				report.Skipped = append(report.Skipped, skipNote{
+					"crispasr / gpu",
+					fmt.Sprintf("`%s` brings up only %v — no GPU backend, so a GPU column would be CPU numbers mislabelled", o.crispBin, report.CrispBackends),
+				})
+			case report.Machine.GPUName == "":
+				report.Skipped = append(report.Skipped, skipNote{
+					"crispasr / gpu",
+					"the build has a GPU backend but no Vulkan device enumerated, so it would run on CPU — " + vulkanAbsenceReason(),
+				})
+			default:
+				crispRunners = append(crispRunners, crispRunner{binary: o.crispBin, device: "gpu", threads: o.threads})
+			}
+		}
+	}
+
 	// Worker processes are re-executions of this binary, so it has to be able
 	// to find itself. Under `go run` the executable is a temporary file,
 	// which still works: it lives for the duration of the run.
@@ -297,6 +333,10 @@ func run() error {
 		case "llama":
 			for _, l := range llamaRunners {
 				report.Results = append(report.Results, benchLlama(ctx, l, m, cat.ModelDir, o, reference, audioSec))
+			}
+		case "crisp":
+			for _, c := range crispRunners {
+				report.Results = append(report.Results, benchCrisp(ctx, c, m, cat.ModelDir, o, reference, audioSec))
 			}
 		}
 	}

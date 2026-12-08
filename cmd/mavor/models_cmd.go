@@ -92,6 +92,20 @@ func pullModel(name string) error {
 		return models.UnknownModelError(cleanName)
 	}
 
+	if spec.Engine == "crisp" {
+		targetDir := speech.CrispModelDir(cfg.Paths.Models, spec.Name)
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return fmt.Errorf("create dir %s: %w", targetDir, err)
+		}
+		dest := filepath.Join(targetDir, spec.Filename)
+		if _, err := os.Stat(dest); err == nil {
+			fmt.Printf("already present: %s\n", dest)
+			return nil
+		}
+		fmt.Printf("downloading %s (%s)\nURL: %s\n", spec.Name, spec.Description, spec.URL)
+		return downloadFile(spec.URL, dest)
+	}
+
 	if spec.Engine == "llama" {
 		targetDir := speech.LlamaModelDir(cfg.Paths.Models, spec.Name)
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
@@ -323,7 +337,7 @@ type installedModel struct {
 // directory the archive unpacks into, which is not always the catalog name
 // because a renamed entry pins TargetDir to keep an existing download.
 func cacheKey(m models.KnownModel) string {
-	if m.Engine != "sherpa" && m.Engine != "llama" {
+	if m.Engine != "sherpa" && m.Engine != "llama" && m.Engine != "crisp" {
 		return m.Name
 	}
 	if m.TargetDir != "" {
@@ -655,6 +669,8 @@ func engineDetail(engine string) string {
 		return "sherpa (in-process sherpa-onnx, CGO)"
 	case "llama":
 		return "llama (supervised llama-server, GGUF + mmproj)"
+	case "crisp":
+		return "crisp (supervised crispasr --server, GGUF)"
 	default:
 		return "whisper (whisper-cli subprocess or whisper-server)"
 	}
@@ -720,7 +736,7 @@ func scanInstalled(cfg config.Config) map[string]installedModel {
 			found[key] = installedModel{size: info.Size()}
 			continue
 		}
-		if e.IsDir() && name != "sherpa" && name != "llama" {
+		if e.IsDir() && name != "sherpa" && name != "llama" && name != "crisp" {
 			dir := filepath.Join(cfg.Paths.Models, name)
 			if containsModelFiles(dir) {
 				found[name] = installedModel{size: dirSize(dir)}
@@ -759,6 +775,25 @@ func scanInstalled(cfg config.Config) map[string]installedModel {
 			}
 			if hasGGUF(dir) {
 				found[le.Name()] = installedModel{size: dirSize(dir)}
+			}
+		}
+	}
+
+	crispBase := filepath.Join(cfg.Paths.Models, "crisp")
+	if subs, err := os.ReadDir(crispBase); err == nil {
+		for _, ce := range subs {
+			if !ce.IsDir() {
+				continue
+			}
+			dir := filepath.Join(crispBase, ce.Name())
+			if km, ok := cachedModels[ce.Name()]; ok && km.Engine == "crisp" {
+				if mp, err := os.Stat(filepath.Join(dir, km.Filename)); err == nil {
+					found[ce.Name()] = installedModel{size: mp.Size()}
+				}
+				continue
+			}
+			if hasGGUF(dir) {
+				found[ce.Name()] = installedModel{size: dirSize(dir)}
 			}
 		}
 	}
@@ -928,8 +963,11 @@ func gpuDetail(a gpuAvailability, engine string) string {
 	got := a.forEngine(engine)
 	if got != "no" {
 		bin := "whisper.cpp"
-		if engine == "llama" {
+		switch engine {
+		case "llama":
 			bin = "llama.cpp"
+		case "crisp":
+			bin = "CrispASR"
 		}
 		return got + " — " + bin + " loaded this backend and a device is visible"
 	}
@@ -941,6 +979,12 @@ func gpuDetail(a gpuAvailability, engine string) string {
 			return "no — llama-server was not found or built without a GPU backend"
 		}
 		return fmt.Sprintf("no — llama.cpp loaded %s but no GPU device is visible", a.llamaBackend)
+	}
+	if engine == "crisp" {
+		if a.crispBackend == "" {
+			return "no — crispasr was not found or built without a GPU backend"
+		}
+		return fmt.Sprintf("no — CrispASR loaded %s but no GPU device is visible", a.crispBackend)
 	}
 	if a.whisperBackend == "" {
 		return "no — this whisper.cpp was built without a GPU backend"

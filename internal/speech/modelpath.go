@@ -133,3 +133,42 @@ func LlamaModelPaths(modelDir, name string) (modelPath, mmprojPath string, err e
 	}
 	return modelPath, mmprojPath, nil
 }
+
+// CrispModelDir returns the directory under modelDir where the catalogued or
+// hand-placed CrispASR GGUF model named by name resides.
+func CrispModelDir(modelDir, name string) string {
+	dir := name
+	if spec, ok := models.Lookup(name); ok && spec.Engine == "crisp" && spec.TargetDir != "" {
+		dir = spec.TargetDir
+	}
+	return filepath.Join(modelDir, "crisp", dir)
+}
+
+// CrispModelPath locates the GGUF weights file for a CrispASR model inside
+// modelDir.
+func CrispModelPath(modelDir, name string) (string, error) {
+	dir := CrispModelDir(modelDir, name)
+	if spec, ok := models.Lookup(name); ok && spec.Engine == "crisp" {
+		mp := filepath.Join(dir, spec.Filename)
+		if _, err := os.Stat(mp); err != nil {
+			return "", fmt.Errorf("missing model weights %s: %w", mp, err)
+		}
+		return mp, nil
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var ggufs []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".gguf") {
+			ggufs = append(ggufs, e.Name())
+		}
+	}
+	sort.Strings(ggufs)
+	if len(ggufs) == 0 {
+		return "", fmt.Errorf("no model .gguf file found in %s", dir)
+	}
+	return filepath.Join(dir, ggufs[0]), nil
+}
