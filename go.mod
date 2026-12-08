@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/coder/websocket v1.8.16 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-linux/v2 v2.0.3 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-macos/v2 v2.0.3 // indirect

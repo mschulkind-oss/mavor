@@ -217,7 +217,7 @@ func ensureModels(cfg config.Config, names []string, force bool, pull func(strin
 	var pulled []string
 	for _, name := range names {
 		path := installedModelPath(cfg, name)
-		if modelInstalled(path) && !force {
+		if isModelInstalled(cfg, name, path) && !force {
 			fmt.Printf("✅ Model %q is already installed (%s)\n", name, path)
 			continue
 		}
@@ -247,11 +247,22 @@ func modelInstalled(path string) bool {
 	return err == nil && len(entries) > 0
 }
 
+func isModelInstalled(cfg config.Config, name, path string) bool {
+	if models.RuntimeFor(name) == models.RuntimeLlama {
+		_, _, err := speech.LlamaModelPaths(cfg.Paths.Models, name)
+		return err == nil
+	}
+	return modelInstalled(path)
+}
+
 // installedModelPath is where the model named by a catalog name lands in the
 // cache: a file for a whisper model, a directory for everything else.
 func installedModelPath(cfg config.Config, name string) string {
-	if models.RuntimeFor(name) == models.RuntimeWhisper {
+	switch models.RuntimeFor(name) {
+	case models.RuntimeWhisper:
 		return speech.WhisperModelPath(cfg.Paths.Models, name)
+	case models.RuntimeLlama:
+		return speech.LlamaModelDir(cfg.Paths.Models, name)
 	}
 	dir := name
 	if spec, ok := models.Lookup(name); ok && spec.TargetDir != "" {
@@ -282,9 +293,16 @@ func getMissingTools(cfg config.Config) []string {
 			missing = append(missing, "wl-paste")
 		}
 	}
-	if models.RuntimeFor(cfg.Model) == models.RuntimeWhisper {
+	switch models.RuntimeFor(cfg.Model) {
+	case models.RuntimeWhisper:
 		if _, err := exec.LookPath("whisper-cli"); err != nil {
 			missing = append(missing, "whisper-cli")
+		}
+	case models.RuntimeLlama:
+		if cfg.Advanced.Server == "" {
+			if _, err := exec.LookPath("llama-server"); err != nil {
+				missing = append(missing, "llama-server")
+			}
 		}
 	}
 	return missing
@@ -415,8 +433,13 @@ func installSystemPackages(distro string, missing []string) error {
 		}
 	}
 
-	if _, err := exec.LookPath("whisper-cli"); err != nil {
-		buildWhisperCpp()
+	for _, m := range missing {
+		if m == "whisper-cli" {
+			if _, err := exec.LookPath("whisper-cli"); err != nil {
+				buildWhisperCpp()
+			}
+			break
+		}
 	}
 	return nil
 }
@@ -670,7 +693,11 @@ func checkRuntime() (bool, string) {
 	case models.PlacementRemote:
 		return true, msg + fmt.Sprintf(" (%s)", sel.Server)
 	case models.PlacementLocalServer:
-		if _, err := exec.LookPath("whisper-server"); err != nil {
+		if sel.Runtime == models.RuntimeLlama {
+			if _, err := exec.LookPath("llama-server"); err != nil {
+				return false, msg + " — llama-server is not in $PATH (fix: install llama.cpp / llama-cpp-vulkan, or set advanced.server)"
+			}
+		} else if _, err := exec.LookPath("whisper-server"); err != nil {
 			return false, msg + " — whisper-server is not in $PATH (fix: install whisper.cpp, or set advanced.placement = \"subprocess\")"
 		}
 	case models.PlacementSubprocess:

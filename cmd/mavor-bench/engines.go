@@ -17,7 +17,7 @@ import (
 // models that stream" are both questions the JSON has to answer without
 // string-matching a display name.
 type backend struct {
-	Engine string `json:"engine"` // "whisper-cli" or "sherpa"
+	Engine string `json:"engine"` // "whisper-cli", "sherpa", or "llama-server"
 	Device string `json:"device"` // "cpu" or "gpu"
 	Mode   string `json:"mode"`   // "batch" or "streaming"
 
@@ -269,4 +269,60 @@ func tailLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "; ")
+}
+
+// llamaRunner drives llama-server on either CPU (-ngl 0) or GPU.
+type llamaRunner struct {
+	binary  string
+	device  string
+	threads int
+}
+
+func (l llamaRunner) env() []string {
+	return append(os.Environ(), vulkanEnv()...)
+}
+
+func (l llamaRunner) backends() []string {
+	cmd := exec.Command(l.binary, "--list-devices")
+	cmd.Env = l.env()
+	out, _ := cmd.CombinedOutput()
+	return parseLlamaBackends(string(out))
+}
+
+func parseLlamaBackends(out string) []string {
+	seen := map[string]bool{}
+	var found []string
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		found = append(found, name)
+	}
+
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "load_backend:"):
+			if _, rest, ok := strings.Cut(trimmed, "loaded "); ok {
+				if name, _, ok := strings.Cut(rest, " backend"); ok {
+					add(strings.TrimSpace(name))
+				}
+			}
+		case strings.HasPrefix(lower, "ggml_vulkan:"), strings.HasPrefix(lower, "vulkan") && strings.Contains(lower, ":"):
+			add("Vulkan")
+		case strings.HasPrefix(lower, "ggml_cuda:"), strings.HasPrefix(lower, "cuda") && strings.Contains(lower, ":"):
+			add("CUDA")
+		case strings.HasPrefix(lower, "ggml_metal:"):
+			add("Metal")
+		case strings.HasPrefix(lower, "ggml_hip"), strings.HasPrefix(lower, "rocm") && strings.Contains(lower, ":"):
+			add("ROCm")
+		case strings.HasPrefix(lower, "ggml_sycl:"), strings.HasPrefix(lower, "sycl") && strings.Contains(lower, ":"):
+			add("SYCL")
+		case strings.HasPrefix(lower, "ggml_opencl:"):
+			add("OpenCL")
+		}
+	}
+	return found
 }

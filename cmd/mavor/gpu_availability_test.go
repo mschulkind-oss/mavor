@@ -23,6 +23,19 @@ func TestWhisperReportsTheBackendItActuallyLoaded(t *testing.T) {
 	}
 }
 
+func TestLlamaReportsTheBackendItActuallyLoaded(t *testing.T) {
+	a := gpuAvailability{llamaBackend: "vulkan", devices: 1}
+	if got := a.forEngine("llama"); got != "vulkan" {
+		t.Errorf("forEngine(llama) = %q, want %q", got, "vulkan")
+	}
+	if got := (gpuAvailability{llamaBackend: "vulkan", devices: 0}).forEngine("llama"); got != "no" {
+		t.Errorf("forEngine(llama) with 0 devices = %q, want no", got)
+	}
+	if got := (gpuAvailability{devices: 1}).forEngine("llama"); got != "no" {
+		t.Errorf("forEngine(llama) with no backend = %q, want no", got)
+	}
+}
+
 // A backend with no device still transcribes on the CPU, so reporting the
 // backend name there would be a promise the machine does not keep.
 func TestBackendWithoutADeviceIsNotAcceleration(t *testing.T) {
@@ -72,5 +85,11 @@ func TestGPUDetailBlamesTheRightThing(t *testing.T) {
 	}
 	if got := gpuDetail(gpuAvailability{whisperBackend: "vulkan"}, "whisper"); !strings.Contains(got, "no GPU device") {
 		t.Errorf("whisper detail = %q, want it to blame the missing device", got)
+	}
+	if got := gpuDetail(gpuAvailability{llamaBackend: "vulkan", devices: 1}, "llama"); !strings.Contains(got, "llama.cpp") {
+		t.Errorf("llama detail = %q, want it to name llama.cpp", got)
+	}
+	if got := gpuDetail(gpuAvailability{devices: 1}, "llama"); !strings.Contains(got, "llama-server") {
+		t.Errorf("llama no-backend detail = %q, want it to name llama-server", got)
 	}
 }

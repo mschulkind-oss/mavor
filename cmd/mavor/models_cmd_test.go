@@ -50,6 +50,12 @@ func TestKnownModelsCatalog(t *testing.T) {
 		"Zipformer": {
 			"zipformer-streaming", "zipformer-streaming-20m", "zipformer-offline", "zipformer-ctc",
 		},
+		"Granite": {
+			"granite-speech-5.0-2b",
+		},
+		"Voxtral": {
+			"voxtral-mini-3b", "voxtral-mini-4b-realtime",
+		},
 	}
 
 	for family, names := range requiredFamilies {
@@ -65,11 +71,11 @@ func TestKnownModelsCatalog(t *testing.T) {
 			if !strings.HasPrefix(spec.URL, "https://") {
 				t.Errorf("model %q URL is not HTTPS: %s", m, spec.URL)
 			}
-			if spec.Engine != "whisper" && spec.Engine != "sherpa" {
+			if spec.Engine != "whisper" && spec.Engine != "sherpa" && spec.Engine != "llama" {
 				t.Errorf("model %q has invalid engine: %s", m, spec.Engine)
 			}
-			if spec.Engine == "sherpa" && spec.TargetDir == "" {
-				t.Errorf("sherpa model %q has empty TargetDir", m)
+			if (spec.Engine == "sherpa" || spec.Engine == "llama") && spec.TargetDir == "" {
+				t.Errorf("%s model %q has empty TargetDir", spec.Engine, m)
 			}
 			if spec.Description == "" {
 				t.Errorf("model %q has empty Description", m)
@@ -122,6 +128,60 @@ func TestSherpaEntriesCarryNoFilename(t *testing.T) {
 	}
 }
 
+func TestEveryLlamaEntryHasModelAndMMProj(t *testing.T) {
+	for _, m := range models.Catalog {
+		if m.Engine != "llama" {
+			continue
+		}
+		if m.Filename == "" || !strings.HasSuffix(m.Filename, ".gguf") {
+			t.Errorf("llama model %q has invalid Filename %q", m.Name, m.Filename)
+		}
+		if !strings.HasPrefix(m.MMProjURL, "https://") {
+			t.Errorf("llama model %q has non-HTTPS MMProjURL %q", m.Name, m.MMProjURL)
+		}
+		if m.MMProjFilename == "" || !strings.HasSuffix(m.MMProjFilename, ".gguf") {
+			t.Errorf("llama model %q has invalid MMProjFilename %q", m.Name, m.MMProjFilename)
+		}
+		if m.LlamaProtocol != "chat" && m.LlamaProtocol != "realtime" {
+			t.Errorf("llama model %q has unexpected LlamaProtocol %q", m.Name, m.LlamaProtocol)
+		}
+	}
+}
+
+func TestScanInstalledLlamaModelsRequiresBothFiles(t *testing.T) {
+	cfg := config.Default()
+	cfg.Paths.Models = filepath.Join(t.TempDir(), "models")
+
+	completeSpec, _ := models.Lookup("granite-speech-5.0-2b")
+	completeDir := filepath.Join(cfg.Paths.Models, "llama", completeSpec.TargetDir)
+	if err := os.MkdirAll(completeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(completeDir, completeSpec.Filename), []byte("weights"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(completeDir, completeSpec.MMProjFilename), []byte("proj"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	partialSpec, _ := models.Lookup("voxtral-mini-3b")
+	partialDir := filepath.Join(cfg.Paths.Models, "llama", partialSpec.TargetDir)
+	if err := os.MkdirAll(partialDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partialDir, partialSpec.Filename), []byte("weights-only"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := scanInstalled(cfg)
+	if _, ok := got["granite-speech-5.0-2b"]; !ok {
+		t.Error("expected complete granite-speech-5.0-2b install to be reported")
+	}
+	if _, ok := got["voxtral-mini-3b"]; ok {
+		t.Error("incomplete voxtral-mini-3b (missing mmproj) was reported installed")
+	}
+}
+
 // The rule §5 of the config-surface design settled: a catalog name says which
 // family of model it is before it says anything else. Encoded as a test so it
 // cannot regress the next time an entry is added.
@@ -141,6 +201,8 @@ func TestEveryCatalogNameBeginsWithItsFamily(t *testing.T) {
 		"Paraformer": {"paraformer"},
 		"Zipformer":  {"zipformer-"},
 		"Qwen3":      {"qwen3-"},
+		"Granite":    {"granite-"},
+		"Voxtral":    {"voxtral-"},
 	}
 
 	for _, m := range models.Catalog {
@@ -380,7 +442,7 @@ func TestCatalogEntriesCarryTheirProperties(t *testing.T) {
 		if m.Description == "" {
 			t.Errorf("model %q has no Description", m.Name)
 		}
-		if m.Engine != "whisper" && m.Engine != "sherpa" {
+		if m.Engine != "whisper" && m.Engine != "sherpa" && m.Engine != "llama" {
 			t.Errorf("model %q has invalid engine %q", m.Name, m.Engine)
 		}
 		if !strings.HasPrefix(m.URL, "https://") {

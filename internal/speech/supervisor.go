@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +28,15 @@ type SupervisorConfig struct {
 
 	// ModelPath is the absolute path to the model binary.
 	ModelPath string
+
+	// MMProjPath is the optional multimodal projector GGUF path (--mmproj)
+	// passed to llama-server.
+	MMProjPath string
+
+	// HealthPath is an optional HTTP path (e.g. "/health") polled via GET for
+	// 200 OK readiness instead of a raw TCP dial. llama-server binds its TCP
+	// port while loading and returns 503 on /health until the model is ready.
+	HealthPath string
 
 	// ServerSocket is where the child should listen: an HTTP URL or a bare
 	// host:port. Anything else — including the empty value, which is what
@@ -130,6 +140,43 @@ func DefaultServerCommand(ctx context.Context, cfg SupervisorConfig) *exec.Cmd {
 	// listen. There is no --socket flag; passing one makes it print its usage
 	// and exit before it binds anything, which is why Start rewrites a Unix
 	// socket endpoint into a loopback address before getting here.
+	host, port := hostPort(cfg.ServerSocket)
+	if host != "" {
+		args = append(args, "--host", host)
+	}
+	if port != "" {
+		args = append(args, "--port", port)
+	}
+
+	return exec.CommandContext(ctx, binary, args...)
+}
+
+// LlamaServerCommand constructs the exec.Cmd to start llama-server for a
+// multimodal audio GGUF model and its companion audio projector.
+func LlamaServerCommand(ctx context.Context, cfg SupervisorConfig) *exec.Cmd {
+	binary := cfg.BinaryPath
+	if binary == "" {
+		if path, err := exec.LookPath("llama-server"); err == nil {
+			binary = path
+		} else {
+			binary = "llama-server"
+		}
+	}
+
+	var args []string
+	if cfg.ModelPath != "" {
+		args = append(args, "-m", cfg.ModelPath)
+	}
+	if cfg.MMProjPath != "" {
+		args = append(args, "--mmproj", cfg.MMProjPath)
+	}
+	if cfg.Threads > 0 {
+		args = append(args, "-t", fmt.Sprint(cfg.Threads))
+	}
+	if cfg.NoGPU {
+		args = append(args, "-ngl", "0")
+	}
+
 	host, port := hostPort(cfg.ServerSocket)
 	if host != "" {
 		args = append(args, "--host", host)
@@ -389,9 +436,24 @@ func (s *Supervisor) waitForReady(ctx context.Context, doneCh chan struct{}, std
 	}
 }
 
-// probeReady dials where the child was told to listen. It runs under the same
-// lock as Start, which is what makes reading s.endpoint here safe.
+// probeReady checks whether the child is ready to serve requests. When
+// HealthPath is set it requires an HTTP 200 OK (so servers that bind before
+// model load finishes are not mistaken for ready); otherwise it dials TCP.
 func (s *Supervisor) probeReady() bool {
+	if s.cfg.HealthPath != "" {
+		base := httpBaseURL(s.endpoint)
+		if base == "" {
+			return false
+		}
+		client := &http.Client{Timeout: 250 * time.Millisecond}
+		resp, err := client.Get(base + s.cfg.HealthPath)
+		if err != nil {
+			return false
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
 	host, port := hostPort(s.endpoint)
 	if host == "" || port == "" {
 		return false

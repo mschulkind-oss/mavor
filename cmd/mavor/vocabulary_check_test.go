@@ -124,3 +124,23 @@ func TestVocabularyCheckReportsPromptHotwordsForQwen3ASR(t *testing.T) {
 		t.Errorf("msg = %q, should not warn about transducer boost", msg)
 	}
 }
+
+func TestVocabularyCheckReportsLlamaPromptOrRealtimeIgnored(t *testing.T) {
+	writeVocabConfig(t, "model = \"granite-speech-5.0-2b\"\n\n[vocabulary]\nwords = [\"mavor\", \"wlroots\"]\nboost = 9.0\n")
+	ok, msg := checkVocabulary()
+	if !ok {
+		t.Errorf("chat llama model failed check: %s", msg)
+	}
+	if !strings.Contains(msg, "llama.cpp transcription prompt instruction") {
+		t.Errorf("msg = %q, want llama.cpp prompt mechanism", msg)
+	}
+
+	writeVocabConfig(t, "model = \"voxtral-mini-4b-realtime\"\n\n[vocabulary]\nwords = [\"mavor\"]\n")
+	ok, msg = checkVocabulary()
+	if !ok {
+		t.Errorf("realtime llama model failed check: %s", msg)
+	}
+	if !strings.Contains(msg, "ignored") || !strings.Contains(msg, "Voxtral Realtime") {
+		t.Errorf("msg = %q, want realtime prompt ignored note", msg)
+	}
+}

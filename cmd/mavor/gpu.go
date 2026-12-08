@@ -108,6 +108,52 @@ func whisperGPUBackends() []string {
 	return resolveWhisperBackends(string(startup), string(ldd))
 }
 
+// llamaGPUBackends probes llama-server (or llama-cli) for GPU backends via
+// `--list-devices` and `ldd` linkage fallback.
+func llamaGPUBackends() []string {
+	path, err := exec.LookPath("llama-server")
+	if err != nil {
+		if path, err = exec.LookPath("llama-cli"); err != nil {
+			return nil
+		}
+	}
+
+	startup, _ := exec.Command(path, "--list-devices").CombinedOutput()
+	ldd, _ := exec.Command("ldd", path).CombinedOutput()
+	return resolveLlamaBackends(string(startup), string(ldd))
+}
+
+func resolveLlamaBackends(startup, ldd string) []string {
+	if strings.Contains(startup, "load_backend:") {
+		return parseLoadedBackends(startup)
+	}
+	var found []string
+	add := func(name string) {
+		if !slices.Contains(found, name) {
+			found = append(found, name)
+		}
+	}
+	for _, line := range strings.Split(startup, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "ggml_vulkan:"), strings.HasPrefix(lower, "vulkan") && strings.Contains(lower, ":"):
+			add("vulkan")
+		case strings.HasPrefix(lower, "ggml_cuda:"), strings.HasPrefix(lower, "cuda") && strings.Contains(lower, ":"):
+			add("cuda")
+		case strings.HasPrefix(lower, "ggml_hip"), strings.HasPrefix(lower, "rocm") && strings.Contains(lower, ":"):
+			add("rocm")
+		case strings.HasPrefix(lower, "ggml_sycl:"), strings.HasPrefix(lower, "sycl") && strings.Contains(lower, ":"):
+			add("sycl")
+		}
+	}
+	if len(found) > 0 {
+		sort.Strings(found)
+		return found
+	}
+	return detectGPUBackends(ldd)
+}
+
 // gpuDevices lists the GPU devices this machine exposes. A linked backend with
 // no device behind it still means CPU execution.
 func gpuDevices() []string {
@@ -136,42 +182,48 @@ func gpuDevices() []string {
 // checkGPU is the doctor entry point.
 func checkGPU() (bool, string) {
 	cfg, _ := config.Load("")
+	if models.RuntimeFor(cfg.Model) == models.RuntimeLlama {
+		return gpuReport(cfg, llamaGPUBackends(), gpuDevices())
+	}
 	return gpuReport(cfg, whisperGPUBackends(), gpuDevices())
 }
 
-// gpuReport turns the model's runtime, the backends whisper.cpp actually
-// loaded, and the devices present into a single doctor line.
-//
-// It reports; it does not advise a setting. whisper.cpp offers no way to ask
-// for a GPU — it uses one when its build has one — so the only thing a user
-// can do here is install a build with a GPU backend, and the only thing the
-// config can say is `gpu = "off"`. Having no GPU is a normal setup, so the
-// only failure is a build that loaded a backend with no device behind it.
+// gpuReport turns the model's runtime, the backends ggml actually loaded,
+// and the devices present into a single doctor line.
 func gpuReport(cfg config.Config, backends, devices []string) (bool, string) {
 	if models.RuntimeFor(cfg.Model) == models.RuntimeSherpa {
 		return sherpaGPUReport(devices)
 	}
+	if models.RuntimeFor(cfg.Model) == models.RuntimeLlama {
+		return ggmlGPUReport(cfg, "llama-server", "-ngl 0",
+			"llama-server was not found or loaded no GPU backend — install llama-cpp-vulkan for acceleration",
+			backends, devices)
+	}
+	return ggmlGPUReport(cfg, "whisper-cli", "-ng",
+		"whisper-cli loaded no GPU backend — the stock build ships CPU backends only; install a whisper.cpp built with -DGGML_VULKAN=ON for acceleration",
+		backends, devices)
+}
 
+func ggmlGPUReport(cfg config.Config, binaryName, offFlag, noBackendMsg string, backends, devices []string) (bool, string) {
 	if cfg.GPUOff() {
 		return true, fmt.Sprintf(
-			"disabled by config (gpu = \"off\" passes -ng; whisper-cli loaded %s) — remove the key to use whatever this build has",
-			describeBackends(backends))
+			"disabled by config (gpu = \"off\" passes %s; %s loaded %s) — remove the key to use whatever this build has",
+			offFlag, binaryName, describeBackends(backends))
 	}
 
 	switch {
 	case len(backends) == 0:
-		return true, "CPU only (whisper-cli loaded no GPU backend — the stock build ships CPU backends only; " +
-			"install a whisper.cpp built with -DGGML_VULKAN=ON for acceleration)"
+		return true, "CPU only (" + noBackendMsg + ")"
 
 	case len(devices) == 0:
 		return false, fmt.Sprintf(
-			"whisper-cli loaded the %s backend but no GPU device is visible "+
+			"%s loaded the %s backend but no GPU device is visible "+
 				"(looked for /dev/dri/renderD* and /dev/nvidia*) — it will transcribe on the CPU",
-			strings.Join(backends, "+"))
+			binaryName, strings.Join(backends, "+"))
 
 	default:
-		return true, fmt.Sprintf("%s backend loaded by whisper-cli, %d device(s) visible — used automatically",
-			strings.Join(backends, "+"), len(devices))
+		return true, fmt.Sprintf("%s backend loaded by %s, %d device(s) visible — used automatically",
+			strings.Join(backends, "+"), binaryName, len(devices))
 	}
 }
 
@@ -210,6 +262,9 @@ type gpuAvailability struct {
 	// whisperBackend is the GPU backend whisper.cpp actually loaded, or ""
 	// when it loaded none. The stock distribution build loads none.
 	whisperBackend string
+	// llamaBackend is the GPU backend llama.cpp actually loaded, or ""
+	// when llama-server is missing or loaded none.
+	llamaBackend string
 	// devices counts the render nodes visible to this process. A backend
 	// with no device still transcribes on the CPU.
 	devices int
@@ -219,6 +274,9 @@ func detectGPUAvailability() gpuAvailability {
 	a := gpuAvailability{devices: len(gpuDevices())}
 	if backends := whisperGPUBackends(); len(backends) > 0 {
 		a.whisperBackend = strings.Join(backends, "+")
+	}
+	if backends := llamaGPUBackends(); len(backends) > 0 {
+		a.llamaBackend = strings.Join(backends, "+")
 	}
 	return a
 }
@@ -232,28 +290,39 @@ func detectGPUAvailability() gpuAvailability {
 // by logging "Fallback to cpu!" and continuing. Reporting anything else here
 // would promise acceleration that silently does not happen.
 func (a gpuAvailability) forEngine(engine string) string {
-	if engine == "sherpa" {
+	switch engine {
+	case "sherpa":
 		return "no"
+	case "llama":
+		if a.llamaBackend == "" || a.devices == 0 {
+			return "no"
+		}
+		return a.llamaBackend
+	default:
+		if a.whisperBackend == "" || a.devices == 0 {
+			return "no"
+		}
+		return a.whisperBackend
 	}
-	if a.whisperBackend == "" || a.devices == 0 {
-		return "no"
-	}
-	return a.whisperBackend
 }
 
 // gpuFootnote explains a column of "no" — without it a user reads the listing
 // as "mavor cannot use my GPU" when the real answer is "the whisper.cpp you
 // installed was built without one".
 func (a gpuAvailability) footnote() string {
+	llamaNote := " llama models run CPU-only unless llama-server has a GPU backend."
+	if a.llamaBackend != "" && a.devices > 0 {
+		llamaNote = fmt.Sprintf(" llama models use the %s backend via llama-server.", a.llamaBackend)
+	}
 	switch {
 	case a.whisperBackend == "":
 		return "GPU: whisper-cli loaded no GPU backend, so whisper models run on the CPU " +
-			"(install a whisper.cpp built with -DGGML_VULKAN=ON). sherpa models are CPU-only in this build."
+			"(install a whisper.cpp built with -DGGML_VULKAN=ON). sherpa models are CPU-only in this build." + llamaNote
 	case a.devices == 0:
 		return fmt.Sprintf("GPU: whisper-cli loaded the %s backend but no GPU device is visible, "+
-			"so whisper models run on the CPU. sherpa models are CPU-only in this build.", a.whisperBackend)
+			"so whisper models run on the CPU. sherpa models are CPU-only in this build.", a.whisperBackend) + llamaNote
 	default:
 		return fmt.Sprintf("GPU: whisper models use the %s backend (%d device(s)). "+
-			"sherpa models are CPU-only in this build.", a.whisperBackend, a.devices)
+			"sherpa models are CPU-only in this build.", a.whisperBackend, a.devices) + llamaNote
 	}
 }

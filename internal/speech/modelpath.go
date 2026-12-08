@@ -1,8 +1,13 @@
 package speech
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"github.com/mschulkind-oss/mavor/internal/models"
 )
 
 // whisperModelFiles maps a catalog name to the file the upstream download
@@ -69,4 +74,62 @@ func WhisperCatalogName(file string) (string, bool) {
 		}
 	}
 	return strings.TrimSuffix(strings.TrimPrefix(file, "ggml-"), ".bin"), false
+}
+
+// LlamaModelDir returns the directory under modelDir where the catalogued or
+// hand-placed llama.cpp GGUF model named by name resides.
+func LlamaModelDir(modelDir, name string) string {
+	dir := name
+	if spec, ok := models.Lookup(name); ok && spec.Engine == "llama" && spec.TargetDir != "" {
+		dir = spec.TargetDir
+	}
+	return filepath.Join(modelDir, "llama", dir)
+}
+
+// LlamaModelPaths locates both the primary GGUF weights file and its companion
+// audio projector (--mmproj) file for a llama.cpp model inside modelDir.
+func LlamaModelPaths(modelDir, name string) (modelPath, mmprojPath string, err error) {
+	dir := LlamaModelDir(modelDir, name)
+	if spec, ok := models.Lookup(name); ok && spec.Engine == "llama" {
+		mp := filepath.Join(dir, spec.Filename)
+		if _, err := os.Stat(mp); err != nil {
+			return "", "", fmt.Errorf("missing model weights %s: %w", mp, err)
+		}
+		pp := filepath.Join(dir, spec.MMProjFilename)
+		if _, err := os.Stat(pp); err != nil {
+			return "", "", fmt.Errorf("missing audio projector %s: %w", pp, err)
+		}
+		return mp, pp, nil
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", "", err
+	}
+	var ggufs []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".gguf") {
+			ggufs = append(ggufs, e.Name())
+		}
+	}
+	sort.Strings(ggufs)
+	for _, fn := range ggufs {
+		lower := strings.ToLower(fn)
+		if strings.HasPrefix(lower, "mmproj") {
+			if mmprojPath == "" {
+				mmprojPath = filepath.Join(dir, fn)
+			}
+			continue
+		}
+		if modelPath == "" {
+			modelPath = filepath.Join(dir, fn)
+		}
+	}
+	if modelPath == "" {
+		return "", "", fmt.Errorf("no model .gguf file found in %s", dir)
+	}
+	if mmprojPath == "" {
+		return "", "", fmt.Errorf("no mmproj .gguf file found in %s", dir)
+	}
+	return modelPath, mmprojPath, nil
 }

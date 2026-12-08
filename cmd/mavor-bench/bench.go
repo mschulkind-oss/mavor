@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"os/exec"
 	"time"
 
+	"github.com/mschulkind-oss/mavor/internal/models"
 	"github.com/mschulkind-oss/mavor/internal/speech"
 )
 
@@ -119,6 +121,78 @@ func benchSherpa(ctx context.Context, s sherpaRunner, self string, m catalogMode
 	res.SlowestChunkMS = median(slowest)
 	res.SlowChunks = int(median(slowCounts))
 	res.PeakRSSKB = peak
+	res.RTF = res.TotalMS / 1000 / audioSec
+	scoreAccuracy(&res, reference, text)
+	return res
+}
+
+// benchLlama starts one supervised llama-server instance, times startup as
+// LoadMS, and runs o.runs warm inferences against it, matching llama-server's
+// warm daemon placement. PeakRSSKB stays 0 for the long-lived child process.
+func benchLlama(ctx context.Context, l llamaRunner, m catalogModel, modelDir string, o options, reference string, audioSec float64) runResult {
+	res := runResult{
+		Model:   m.Name,
+		Family:  m.Family,
+		Backend: backend{Engine: "llama-server", Device: l.device, Mode: "batch", Binary: l.binary},
+	}
+
+	modelPath, mmprojPath, err := speech.LlamaModelPaths(modelDir, m.Name)
+	if err != nil {
+		res.Failed, res.Error = true, err.Error()
+		return res
+	}
+
+	protocol := "chat"
+	if spec, ok := models.Lookup(m.Name); ok && spec.LlamaProtocol != "" {
+		protocol = spec.LlamaProtocol
+	}
+
+	lt := speech.NewLlamaTranscriber("")
+	lt.Model = m.Name
+	lt.Protocol = protocol
+	lt.Supervisor = speech.NewSupervisor(speech.SupervisorConfig{
+		BinaryPath: l.binary,
+		ModelPath:  modelPath,
+		MMProjPath: mmprojPath,
+		Threads:    l.threads,
+		NoGPU:      l.device == "cpu",
+		HealthPath: "/health",
+		CommandFunc: func(ctx context.Context, cfg speech.SupervisorConfig) *exec.Cmd {
+			cmd := speech.LlamaServerCommand(ctx, cfg)
+			cmd.Env = l.env()
+			return cmd
+		},
+	})
+	defer func() { _ = lt.Close() }()
+
+	startLoad := time.Now()
+	loadCtx, loadCancel := context.WithTimeout(ctx, o.timeout)
+	loadErr := lt.Start(loadCtx)
+	loadCancel()
+	if loadErr != nil {
+		res.Failed, res.Error = true, loadErr.Error()
+		return res
+	}
+	res.LoadMS = float64(time.Since(startLoad)) / float64(time.Millisecond)
+
+	var times []float64
+	var text string
+	for i := 0; i < o.runs; i++ {
+		runCtx, cancel := context.WithTimeout(ctx, o.timeout)
+		t0 := time.Now()
+		out, err := lt.Transcribe(runCtx, o.audio)
+		elapsed := time.Since(t0)
+		cancel()
+		if err != nil {
+			res.Failed, res.Error = true, err.Error()
+			return res
+		}
+		times = append(times, float64(elapsed)/float64(time.Millisecond))
+		text = out
+	}
+
+	res.Runs = len(times)
+	res.TotalMS = median(times)
 	res.RTF = res.TotalMS / 1000 / audioSec
 	scoreAccuracy(&res, reference, text)
 	return res

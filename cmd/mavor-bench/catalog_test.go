@@ -74,6 +74,8 @@ func TestBackendLabelDistinguishesBuildsAndModes(t *testing.T) {
 		{backend{Engine: "whisper-cli", Device: "gpu", Build: "vulkan", Mode: "batch"}, "whisper-cli / gpu (vulkan)"},
 		{backend{Engine: "sherpa", Device: "cpu", Mode: "batch"}, "sherpa / cpu"},
 		{backend{Engine: "sherpa", Device: "cpu", Mode: "streaming"}, "sherpa / cpu / streaming"},
+		{backend{Engine: "llama-server", Device: "cpu", Mode: "batch"}, "llama-server / cpu"},
+		{backend{Engine: "llama-server", Device: "gpu", Mode: "batch"}, "llama-server / gpu"},
 	}
 	for _, c := range cases {
 		if got := c.b.label(); got != c.want {
@@ -94,6 +96,24 @@ func TestHasGPUBackendRejectsACPUOnlyBuild(t *testing.T) {
 		if !hasGPUBackend([]string{"CPU", b}) {
 			t.Errorf("backend list containing %q was not recognized as GPU-capable", b)
 		}
+	}
+}
+
+func TestParseLlamaBackendsDetectsVulkanAndCPUOnly(t *testing.T) {
+	vulkanOut := `load_backend: loaded Vulkan backend from /nix/store/x/libggml-vulkan.so
+load_backend: loaded CPU backend from /nix/store/x/libggml-cpu.so
+Available devices:
+  Vulkan0: AMD Radeon RX 9060 XT (RADV GFX1200) (16304 MiB, 16000 MiB free)`
+	got := parseLlamaBackends(vulkanOut)
+	if !hasGPUBackend(got) {
+		t.Errorf("parseLlamaBackends did not detect GPU backend in %v", got)
+	}
+
+	cpuOnly := `Available devices:
+  CPU0: Ryzen`
+	gotCPU := parseLlamaBackends(cpuOnly)
+	if hasGPUBackend(gotCPU) {
+		t.Errorf("parseLlamaBackends falsely detected GPU backend in %v", gotCPU)
 	}
 }
 

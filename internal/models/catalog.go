@@ -18,20 +18,29 @@ import (
 // how to unpack it, and the properties a user picks between when choosing one.
 type KnownModel struct {
 	Name        string // canonical name, as typed to `mavor models pull`
-	Engine      string // "whisper" or "sherpa"
-	Family      string // "Whisper", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer", "Qwen3"
+	Engine      string // "whisper", "sherpa", or "llama"
+	Family      string // "Whisper", "Granite", "Voxtral", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer", "Qwen3"
 	Description string
 	URL         string
 	Format      string // "raw", "tar.bz2", "tar.gz", "tgz", "tar"
-	TargetDir   string // subfolder under model_dir/sherpa/
+	TargetDir   string // subfolder under model_dir/sherpa/ or model_dir/llama/
 
-	// Filename is the name a whisper model has in the model cache: the
-	// basename the URL serves, which is upstream's and not mavor's. It is
-	// stated rather than derived from Name because the two deliberately
-	// differ — the catalog calls the model whisper-base.en and the file on
-	// disk is ggml-base.en.bin. Empty for sherpa models, which unpack into a
-	// directory rather than landing as one file.
+	// Filename is the name a whisper model has in the model cache (or the
+	// primary GGUF weights file inside TargetDir for a llama model): the
+	// basename the URL serves, which is upstream's and not mavor's. Empty for
+	// sherpa models, which unpack into a directory rather than landing as
+	// named files.
 	Filename string
+
+	// MMProjURL and MMProjFilename locate the companion multimodal audio
+	// projector GGUF required alongside Filename for Engine == "llama".
+	MMProjURL      string
+	MMProjFilename string
+
+	// LlamaProtocol selects which llama-server API endpoint an Engine == "llama"
+	// model speaks: "" or "chat" uses POST /v1/chat/completions with input_audio;
+	// "realtime" uses WebSocket /v1/realtime?intent=transcription.
+	LlamaProtocol string
 
 	// DownloadSize is the artifact size in bytes as served by the URL above,
 	// measured rather than estimated. It is the download cost, not the size
@@ -603,6 +612,54 @@ var Catalog = []KnownModel{
 		Speed:        "fast",
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
+
+	// ---- Multimodal Audio LLMs (GGUF / llama.cpp) --------------------------
+	// Served via a supervised warm llama-server (`-m <model> --mmproj <proj>`).
+	{
+		Name:   "granite-speech-5.0-2b",
+		Engine: "llama", Family: "Granite",
+		Description:    "IBM Granite Speech 5.0 2B (Q4_K_M + F16 projector) — high-accuracy multilingual ASR via llama.cpp",
+		URL:            "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/granite-speech-5.0-2b-Q4_K_M.gguf",
+		Filename:       "granite-speech-5.0-2b-Q4_K_M.gguf",
+		MMProjURL:      "https://huggingface.co/ibm-granite/granite-speech-5.0-2b-GGUF/resolve/main/mmproj-model-f16.gguf",
+		MMProjFilename: "mmproj-model-f16.gguf",
+		Format:         "raw",
+		DownloadSize:   2298602112, // 1139247360 + 1159354752
+		Languages:      "multi (en, fr, de, es, pt, ja)",
+		Speed:          "moderate",
+		LlamaProtocol:  "chat",
+		Vocabulary:     "prompt — the [vocabulary] table is appended to the llama.cpp transcription instruction",
+	},
+	{
+		Name:   "voxtral-mini-3b",
+		Engine: "llama", Family: "Voxtral",
+		Description:    "Mistral Voxtral Mini 3B 2507 (Q4_K_M + Q8_0 projector) — multilingual audio-LLM via llama.cpp",
+		URL:            "https://huggingface.co/ggml-org/Voxtral-Mini-3B-2507-GGUF/resolve/main/Voxtral-Mini-3B-2507-Q4_K_M.gguf",
+		Filename:       "Voxtral-Mini-3B-2507-Q4_K_M.gguf",
+		MMProjURL:      "https://huggingface.co/ggml-org/Voxtral-Mini-3B-2507-GGUF/resolve/main/mmproj-Voxtral-Mini-3B-2507-Q8_0.gguf",
+		MMProjFilename: "mmproj-Voxtral-Mini-3B-2507-Q8_0.gguf",
+		Format:         "raw",
+		DownloadSize:   3188716000, // 2473001920 + 715714080
+		Languages:      "multi (en, es, fr, pt, hi, de, nl, it)",
+		Speed:          "moderate",
+		LlamaProtocol:  "chat",
+		Vocabulary:     "prompt — the [vocabulary] table is appended to the llama.cpp transcription instruction",
+	},
+	{
+		Name:   "voxtral-mini-4b-realtime",
+		Engine: "llama", Family: "Voxtral",
+		Description:    "Mistral Voxtral Mini 4B Realtime 2602 (Q4_K_M + Q8_0 projector) — streaming audio encoder via llama-server /v1/realtime",
+		URL:            "https://huggingface.co/ggml-org/Voxtral-Mini-4B-Realtime-2602-GGUF/resolve/main/Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
+		Filename:       "Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
+		MMProjURL:      "https://huggingface.co/ggml-org/Voxtral-Mini-4B-Realtime-2602-GGUF/resolve/main/mmproj-Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf",
+		MMProjFilename: "mmproj-Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf",
+		Format:         "raw",
+		DownloadSize:   3615000032, // 2551244000 + 1063756032
+		Languages:      "multi (13)",
+		Speed:          "moderate",
+		LlamaProtocol:  "realtime",
+		Vocabulary:     "none — Voxtral Realtime takes no prompt in llama.cpp",
+	},
 }
 
 // index maps the catalog by name by name. There is exactly one name per
@@ -618,7 +675,7 @@ func buildIndex() map[string]KnownModel {
 		// because that is what speech.ResolveSherpaModelDir looks for. An
 		// entry that was renamed after the download already existed pins
 		// TargetDir itself, and keeps the directory it had.
-		if spec.Engine == "sherpa" && spec.TargetDir == "" {
+		if (spec.Engine == "sherpa" || spec.Engine == "llama") && spec.TargetDir == "" {
 			spec.TargetDir = spec.Name
 		}
 		m[spec.Name] = spec

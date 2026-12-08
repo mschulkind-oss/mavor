@@ -68,7 +68,8 @@ func checkVocabulary() (bool, string) {
 // vocabularyMechanism names what this model does with a phrase list, in the
 // terms of the §7 table.
 func vocabularyMechanism(cfg config.Config, vocab speech.Vocabulary) string {
-	if models.RuntimeFor(cfg.Model) == models.RuntimeWhisper {
+	rt := models.RuntimeFor(cfg.Model)
+	if rt == models.RuntimeWhisper {
 		kept, dropped := speech.CapPhrasesForPrompt(vocab.Phrases, speech.WhisperPromptTokenCap)
 		s := "whisper initial prompt (--prompt)"
 		if dropped > 0 {
@@ -79,6 +80,13 @@ func vocabularyMechanism(cfg config.Config, vocab speech.Vocabulary) string {
 	}
 
 	known, inCatalog := models.Lookup(cfg.Model)
+	if rt == models.RuntimeLlama {
+		if inCatalog && known.LlamaProtocol == "realtime" {
+			return "nothing: Voxtral Realtime takes no prompt in llama.cpp, so the phrases are ignored"
+		}
+		return "llama.cpp transcription prompt instruction (boost is unused)"
+	}
+
 	switch {
 	case !inCatalog:
 		return fmt.Sprintf("a hotwords file at %s if %q is a transducer, and nothing otherwise — the model is not in the catalog, so mavor cannot say which until it loads it",

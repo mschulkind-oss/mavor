@@ -52,6 +52,7 @@ type options struct {
 	cpuBin     string
 	gpuBin     string
 	gpuLibPath string
+	llamaBin   string
 	only       string
 	runs       int
 	threads    int
@@ -60,6 +61,7 @@ type options struct {
 	mdOut      string
 	skipGPU    bool
 	skipSherpa bool
+	skipLlama  bool
 	render     bool
 
 	threadSweep string
@@ -94,6 +96,7 @@ func run() error {
 	flag.StringVar(&o.cpuBin, "whisper-cpu", "whisper-cli", "whisper.cpp binary for the CPU column")
 	flag.StringVar(&o.gpuBin, "whisper-gpu", "", "whisper.cpp binary with a GPU backend; empty skips the GPU column")
 	flag.StringVar(&o.gpuLibPath, "whisper-gpu-libs", "", "directory of the GPU build's ggml backends (default: alongside the binary)")
+	flag.StringVar(&o.llamaBin, "llama-bin", "llama-server", "llama.cpp server binary for GGUF audio-LLM models")
 	flag.StringVar(&o.only, "models", "", "comma-separated model names to run (default: every installed model)")
 	flag.IntVar(&o.runs, "runs", 3, "timed runs per cell; the report takes the median")
 	flag.IntVar(&o.threads, "threads", runtime.NumCPU()/2, "CPU threads per transcription")
@@ -102,6 +105,7 @@ func run() error {
 	flag.StringVar(&o.mdOut, "markdown", "docs/reports/model-benchmarks.md", "where to write the rendered report")
 	flag.BoolVar(&o.skipGPU, "no-gpu", false, "skip the GPU column even if a GPU build was given")
 	flag.BoolVar(&o.skipSherpa, "no-sherpa", false, "skip the sherpa engines even if built in")
+	flag.BoolVar(&o.skipLlama, "no-llama", false, "skip the llama-server engine even if on PATH")
 	flag.StringVar(&o.threadSweep, "thread-sweep", "2,4,6,8", "thread counts for the thread-scaling table; empty skips it")
 	flag.StringVar(&o.sweepModels, "sweep-models", "whisper-tiny.en,whisper-base.en,whisper-small.en", "models the thread and warm-server sweeps run over")
 	flag.BoolVar(&o.skipWarmSrv, "no-warm-server", false, "skip the warm whisper-server comparison")
@@ -232,6 +236,38 @@ func run() error {
 		"the sherpa-onnx-go binding vendors a CPU-only ONNX Runtime with no execution providers; a GPU request falls back to CPU without saying so",
 	})
 
+	// Decide which llama-server runners (CPU / GPU) can run honestly.
+	var llamaRunners []llamaRunner
+	switch {
+	case o.skipLlama:
+		report.Skipped = append(report.Skipped, skipNote{"llama-server", "disabled with -no-llama"})
+	default:
+		if _, err := exec.LookPath(o.llamaBin); err != nil {
+			report.Skipped = append(report.Skipped, skipNote{"llama-server", fmt.Sprintf("%s not found on PATH", o.llamaBin)})
+		} else {
+			llamaCPU := llamaRunner{binary: o.llamaBin, device: "cpu", threads: o.threads}
+			report.LlamaBackends = llamaCPU.backends()
+			llamaRunners = append(llamaRunners, llamaCPU)
+
+			switch {
+			case o.skipGPU:
+				report.Skipped = append(report.Skipped, skipNote{"llama-server / gpu", "disabled with -no-gpu"})
+			case !hasGPUBackend(report.LlamaBackends):
+				report.Skipped = append(report.Skipped, skipNote{
+					"llama-server / gpu",
+					fmt.Sprintf("`%s` brings up only %v — no GPU backend, so a GPU column would be CPU numbers mislabelled", o.llamaBin, report.LlamaBackends),
+				})
+			case report.Machine.GPUName == "":
+				report.Skipped = append(report.Skipped, skipNote{
+					"llama-server / gpu",
+					"the build has a GPU backend but no Vulkan device enumerated, so it would run on CPU — " + vulkanAbsenceReason(),
+				})
+			default:
+				llamaRunners = append(llamaRunners, llamaRunner{binary: o.llamaBin, device: "gpu", threads: o.threads})
+			}
+		}
+	}
+
 	// Worker processes are re-executions of this binary, so it has to be able
 	// to find itself. Under `go run` the executable is a temporary file,
 	// which still works: it lives for the duration of the run.
@@ -257,6 +293,10 @@ func run() error {
 			report.Results = append(report.Results, benchSherpa(ctx, sherpa, self, m, o, reference, audioSec, false))
 			if m.Streaming {
 				report.Results = append(report.Results, benchSherpa(ctx, sherpa, self, m, o, reference, audioSec, true))
+			}
+		case "llama":
+			for _, l := range llamaRunners {
+				report.Results = append(report.Results, benchLlama(ctx, l, m, cat.ModelDir, o, reference, audioSec))
 			}
 		}
 	}

@@ -75,7 +75,8 @@ nix = [
   "dbus",
   "ffmpeg", # WAV conversion / test fixture generation
   # Speech-to-text
-  "whisper-cpp", # provides whisper-cli; models downloaded separately
+  "whisper-cpp",      # provides whisper-cli; models downloaded separately
+  "llama-cpp-vulkan", # provides llama-server with Vulkan GPU acceleration for GGUF audio-LLM models (Granite Speech, Voxtral)
   # GPU benchmarking. The nixpkgs whisper-cpp is CPU-only — it loads
   # libggml-cpu-*.so and nothing else — so measuring the GPU path means
   # building whisper.cpp ourselves with -DGGML_VULKAN=ON. cmake/ninja build

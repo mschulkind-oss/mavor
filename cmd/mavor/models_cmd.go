@@ -92,6 +92,34 @@ func pullModel(name string) error {
 		return models.UnknownModelError(cleanName)
 	}
 
+	if spec.Engine == "llama" {
+		targetDir := speech.LlamaModelDir(cfg.Paths.Models, spec.Name)
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return fmt.Errorf("create dir %s: %w", targetDir, err)
+		}
+		files := []struct {
+			url, filename string
+		}{
+			{spec.URL, spec.Filename},
+			{spec.MMProjURL, spec.MMProjFilename},
+		}
+		for _, f := range files {
+			if f.url == "" || f.filename == "" {
+				continue
+			}
+			dest := filepath.Join(targetDir, f.filename)
+			if _, err := os.Stat(dest); err == nil {
+				fmt.Printf("already present: %s\n", dest)
+				continue
+			}
+			fmt.Printf("downloading %s (%s)\nURL: %s\n", spec.Name, spec.Description, f.url)
+			if err := downloadFile(f.url, dest); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	if spec.Engine == "sherpa" {
 		targetDir := filepath.Join(cfg.Paths.Models, "sherpa", spec.TargetDir)
 		if spec.Format == "raw" {
@@ -295,7 +323,7 @@ type installedModel struct {
 // directory the archive unpacks into, which is not always the catalog name
 // because a renamed entry pins TargetDir to keep an existing download.
 func cacheKey(m models.KnownModel) string {
-	if m.Engine != "sherpa" {
+	if m.Engine != "sherpa" && m.Engine != "llama" {
 		return m.Name
 	}
 	if m.TargetDir != "" {
@@ -512,6 +540,8 @@ type catalogModelJSON struct {
 	Description         string             `json:"description"`
 	URL                 string             `json:"url"`
 	Filename            string             `json:"filename,omitempty"`
+	MMProjURL           string             `json:"mmproj_url,omitempty"`
+	MMProjFilename      string             `json:"mmproj_filename,omitempty"`
 	DownloadS           int64              `json:"download_size"`
 	Languages           string             `json:"languages"`
 	Streaming           bool               `json:"streaming"`
@@ -572,6 +602,8 @@ func listCatalogJSON(w io.Writer, cfg config.Config, installedOnly bool, modeOve
 			Description:         m.Description,
 			URL:                 m.URL,
 			Filename:            m.Filename,
+			MMProjURL:           m.MMProjURL,
+			MMProjFilename:      m.MMProjFilename,
 			DownloadS:           m.DownloadSize,
 			Languages:           m.Languages,
 			Streaming:           m.Streaming,
@@ -618,10 +650,14 @@ func field(w io.Writer, name, value string) {
 }
 
 func engineDetail(engine string) string {
-	if engine == "sherpa" {
+	switch engine {
+	case "sherpa":
 		return "sherpa (in-process sherpa-onnx, CGO)"
+	case "llama":
+		return "llama (supervised llama-server, GGUF + mmproj)"
+	default:
+		return "whisper (whisper-cli subprocess or whisper-server)"
 	}
-	return "whisper (whisper-cli subprocess or whisper-server)"
 }
 
 func streamingDetail(streaming bool) string {
@@ -684,7 +720,7 @@ func scanInstalled(cfg config.Config) map[string]installedModel {
 			found[key] = installedModel{size: info.Size()}
 			continue
 		}
-		if e.IsDir() && name != "sherpa" {
+		if e.IsDir() && name != "sherpa" && name != "llama" {
 			dir := filepath.Join(cfg.Paths.Models, name)
 			if containsModelFiles(dir) {
 				found[name] = installedModel{size: dirSize(dir)}
@@ -705,7 +741,41 @@ func scanInstalled(cfg config.Config) map[string]installedModel {
 			found[se.Name()] = installedModel{size: dirSize(dir)}
 		}
 	}
+
+	llamaBase := filepath.Join(cfg.Paths.Models, "llama")
+	if subs, err := os.ReadDir(llamaBase); err == nil {
+		for _, le := range subs {
+			if !le.IsDir() {
+				continue
+			}
+			dir := filepath.Join(llamaBase, le.Name())
+			if km, ok := cachedModels[le.Name()]; ok && km.Engine == "llama" {
+				mp, err1 := os.Stat(filepath.Join(dir, km.Filename))
+				pp, err2 := os.Stat(filepath.Join(dir, km.MMProjFilename))
+				if err1 == nil && err2 == nil {
+					found[le.Name()] = installedModel{size: mp.Size() + pp.Size()}
+				}
+				continue
+			}
+			if hasGGUF(dir) {
+				found[le.Name()] = installedModel{size: dirSize(dir)}
+			}
+		}
+	}
 	return found
+}
+
+func hasGGUF(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".gguf") {
+			return true
+		}
+	}
+	return false
 }
 
 // activeModelName is the model the daemon would load with the current config.
@@ -857,10 +927,20 @@ func downloadFile(url, dest string) error {
 func gpuDetail(a gpuAvailability, engine string) string {
 	got := a.forEngine(engine)
 	if got != "no" {
-		return got + " — whisper.cpp loaded this backend and a device is visible"
+		bin := "whisper.cpp"
+		if engine == "llama" {
+			bin = "llama.cpp"
+		}
+		return got + " — " + bin + " loaded this backend and a device is visible"
 	}
 	if engine == "sherpa" {
 		return "no — the vendored ONNX Runtime is CPU-only, whatever the hardware"
+	}
+	if engine == "llama" {
+		if a.llamaBackend == "" {
+			return "no — llama-server was not found or built without a GPU backend"
+		}
+		return fmt.Sprintf("no — llama.cpp loaded %s but no GPU device is visible", a.llamaBackend)
 	}
 	if a.whisperBackend == "" {
 		return "no — this whisper.cpp was built without a GPU backend"

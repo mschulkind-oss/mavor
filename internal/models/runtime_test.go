@@ -10,15 +10,18 @@ import (
 // library loads a model.
 func TestRuntimeIsReadOffTheCatalog(t *testing.T) {
 	for name, want := range map[string]Runtime{
-		"whisper-tiny.en":         RuntimeWhisper,
-		"whisper-base.en":         RuntimeWhisper,
-		"whisper-large-v3-turbo":  RuntimeWhisper,
-		"whisper-distil-large-v3": RuntimeWhisper,
-		"parakeet-tdt-0.6b":       RuntimeSherpa,
-		"moonshine-tiny":          RuntimeSherpa,
-		"zipformer-streaming":     RuntimeSherpa,
-		"sensevoice-small":        RuntimeSherpa,
-		"canary-1b":               RuntimeSherpa,
+		"whisper-tiny.en":          RuntimeWhisper,
+		"whisper-base.en":          RuntimeWhisper,
+		"whisper-large-v3-turbo":   RuntimeWhisper,
+		"whisper-distil-large-v3":  RuntimeWhisper,
+		"parakeet-tdt-0.6b":        RuntimeSherpa,
+		"moonshine-tiny":           RuntimeSherpa,
+		"zipformer-streaming":      RuntimeSherpa,
+		"sensevoice-small":         RuntimeSherpa,
+		"canary-1b":                RuntimeSherpa,
+		"granite-speech-5.0-2b":    RuntimeLlama,
+		"voxtral-mini-3b":          RuntimeLlama,
+		"voxtral-mini-4b-realtime": RuntimeLlama,
 	} {
 		if got := RuntimeFor(name); got != want {
 			t.Errorf("RuntimeFor(%q) = %q, want %q", name, got, want)
@@ -26,14 +29,14 @@ func TestRuntimeIsReadOffTheCatalog(t *testing.T) {
 	}
 }
 
-// Every catalog entry has to resolve to one of the two runtimes; a third
+// Every catalog entry has to resolve to one of the three runtimes; another
 // value would mean a model nothing can load.
 func TestEveryCatalogModelHasARuntime(t *testing.T) {
 	for _, m := range Catalog {
 		switch got := RuntimeFor(m.Name); got {
-		case RuntimeWhisper, RuntimeSherpa:
+		case RuntimeWhisper, RuntimeSherpa, RuntimeLlama:
 		default:
-			t.Errorf("RuntimeFor(%q) = %q, which is neither runtime", m.Name, got)
+			t.Errorf("RuntimeFor(%q) = %q, which is not a known runtime", m.Name, got)
 		}
 	}
 }
@@ -64,12 +67,20 @@ func TestDefaultPlacementsAreThePerRuntimeOnes(t *testing.T) {
 	if sherpa.Placement != PlacementInProcess {
 		t.Errorf("sherpa default placement = %q, want %q", sherpa.Placement, PlacementInProcess)
 	}
+
+	llama, err := Select("granite-speech-5.0-2b", "auto", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if llama.Placement != PlacementLocalServer {
+		t.Errorf("llama default placement = %q, want %q", llama.Placement, PlacementLocalServer)
+	}
 }
 
 // An empty placement is the same as "auto": a config that never mentioned the
 // key must behave like one that set it to the default.
 func TestEmptyPlacementIsAuto(t *testing.T) {
-	for _, model := range []string{"whisper-base.en", "parakeet-tdt-0.6b"} {
+	for _, model := range []string{"whisper-base.en", "parakeet-tdt-0.6b", "granite-speech-5.0-2b"} {
 		empty, err := Select(model, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -96,6 +107,12 @@ func TestSubprocessIsAvailableOnlyForWhisper(t *testing.T) {
 	if _, err := Select("parakeet-tdt-0.6b", "subprocess", ""); err == nil {
 		t.Error("subprocess on a sherpa model was accepted; there is no per-utterance command to spawn")
 	} else if !strings.Contains(err.Error(), "parakeet-tdt-0.6b") {
+		t.Errorf("error %q does not name the model it refused", err)
+	}
+
+	if _, err := Select("granite-speech-5.0-2b", "subprocess", ""); err == nil {
+		t.Error("subprocess on a llama model was accepted")
+	} else if !strings.Contains(err.Error(), "granite-speech-5.0-2b") {
 		t.Errorf("error %q does not name the model it refused", err)
 	}
 }
@@ -151,10 +168,21 @@ func TestPlacementBesideAServerURLIsWarnedAbout(t *testing.T) {
 
 // There is no remote placement for sherpa: upstream ships websocket servers
 // mavor does not speak, so pointing a sherpa model at a URL is a refusal
-// rather than a request that quietly does nothing.
+// rather than a request that quietly does nothing. llama.cpp runs a
+// compatible HTTP/WebSocket server, so remote placement works there too.
 func TestServerURLIsRefusedForASherpaModel(t *testing.T) {
 	if _, err := Select("parakeet-tdt-0.6b", "auto", "http://example.invalid:8080"); err == nil {
 		t.Error("advanced.server was accepted for a sherpa model")
+	}
+}
+
+func TestServerURLImpliesRemoteForLlama(t *testing.T) {
+	sel, err := Select("voxtral-mini-3b", "auto", "http://example.invalid:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Placement != PlacementRemote {
+		t.Errorf("Placement = %q, want %q", sel.Placement, PlacementRemote)
 	}
 }
 
@@ -166,6 +194,8 @@ func TestEverySelectionExplainsItself(t *testing.T) {
 		{"whisper-base.en", "subprocess", ""},
 		{"whisper-base.en", "auto", "http://example.invalid"},
 		{"parakeet-tdt-0.6b", "auto", ""},
+		{"granite-speech-5.0-2b", "auto", ""},
+		{"granite-speech-5.0-2b", "auto", "http://example.invalid"},
 	}
 	for _, c := range cases {
 		sel, err := Select(c.model, c.placement, c.server)

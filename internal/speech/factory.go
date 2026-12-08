@@ -18,9 +18,16 @@ import (
 type Resolution struct {
 	models.Selection
 
-	// ModelPath is the whisper GGML file, set when Runtime is whisper.cpp
-	// and inference happens on this machine.
+	// ModelPath is the whisper GGML file (or llama.cpp primary GGUF weights),
+	// set when inference happens on this machine.
 	ModelPath string
+
+	// MMProjPath is the companion multimodal audio projector GGUF path, set
+	// when Runtime is llama.cpp and inference happens on this machine.
+	MMProjPath string
+
+	// LlamaProtocol selects the llama-server endpoint ("chat" or "realtime").
+	LlamaProtocol string
 
 	// ModelDir is the sherpa model directory, set when Runtime is
 	// sherpa-onnx.
@@ -61,6 +68,24 @@ func Resolve(cfg config.Config) (Resolution, error) {
 				"speech: model %q not found at %s — run `mavor models pull %s`, or `mavor setup` to install everything this config names: %w",
 				cfg.Model, res.ModelPath, cfg.Model, err)
 		}
+	case models.RuntimeLlama:
+		if spec, ok := models.Lookup(cfg.Model); ok {
+			res.LlamaProtocol = spec.LlamaProtocol
+		}
+		if res.LlamaProtocol == "" {
+			res.LlamaProtocol = "chat"
+		}
+		if sel.Placement == models.PlacementRemote {
+			return res, nil
+		}
+		mp, mmproj, err := LlamaModelPaths(cfg.Paths.Models, cfg.Model)
+		if err != nil {
+			return Resolution{}, fmt.Errorf(
+				"speech: model %q not found under %s — run `mavor models pull %s`, or `mavor setup` to install everything this config names: %w",
+				cfg.Model, LlamaModelDir(cfg.Paths.Models, cfg.Model), cfg.Model, err)
+		}
+		res.ModelPath = mp
+		res.MMProjPath = mmproj
 	default:
 		dir, err := ResolveSherpaModelDir(cfg)
 		if err != nil {
@@ -170,8 +195,43 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 	// at start rather than on every dictation. A sherpa model takes a
 	// different road entirely — see resolveDecoding.
 	var prompt string
-	if res.Runtime == models.RuntimeWhisper {
+	switch res.Runtime {
+	case models.RuntimeWhisper:
 		prompt = WhisperPrompt(LoadVocabulary(cfg, logger), logger)
+	case models.RuntimeLlama:
+		if res.LlamaProtocol != "realtime" {
+			prompt = LlamaPrompt(LoadVocabulary(cfg, logger))
+		}
+	}
+
+	if res.Runtime == models.RuntimeLlama {
+		switch res.Placement {
+		case models.PlacementRemote:
+			lt := NewLlamaTranscriber(res.Server)
+			lt.Model = cfg.Model
+			lt.Prompt = prompt
+			lt.Protocol = res.LlamaProtocol
+			lt.Logger = logger
+			return WrapChunking(lt, cfg.Advanced.Chunking, logger), nil
+
+		case models.PlacementLocalServer:
+			lt := NewLlamaTranscriber("")
+			lt.Model = cfg.Model
+			lt.Prompt = prompt
+			lt.Protocol = res.LlamaProtocol
+			lt.Logger = logger
+			lt.Supervisor = NewSupervisor(SupervisorConfig{
+				ModelPath:        res.ModelPath,
+				MMProjPath:       res.MMProjPath,
+				Threads:          cfg.Advanced.Threads,
+				NoGPU:            cfg.GPUOff(),
+				AllowCPUFallback: cfg.Advanced.CPUFallback,
+				HealthPath:       "/health",
+				CommandFunc:      LlamaServerCommand,
+				Logger:           logger,
+			})
+			return WrapChunking(lt, cfg.Advanced.Chunking, logger), nil
+		}
 	}
 
 	switch res.Placement {

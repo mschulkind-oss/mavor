@@ -2,9 +2,9 @@ package models
 
 import "fmt"
 
-// Runtime is the inference library that executes a model. mavor has exactly
-// two, and a runtime is never configured: it is a property of the model,
-// recorded in the catalog. See docs/design/configuration-surface.md §3.
+// Runtime is the inference library that executes a model. mavor has three,
+// and a runtime is never configured: it is a property of the model, recorded in
+// the catalog. See docs/design/configuration-surface.md §3.
 type Runtime string
 
 const (
@@ -12,6 +12,8 @@ const (
 	RuntimeWhisper Runtime = "whisper.cpp"
 	// RuntimeSherpa is ONNX Runtime reached through sherpa-onnx.
 	RuntimeSherpa Runtime = "sherpa-onnx"
+	// RuntimeLlama is llama.cpp, which serves GGUF multimodal audio-LLMs over HTTP/WebSocket.
+	RuntimeLlama Runtime = "llama.cpp"
 )
 
 // Placement is where the runtime executes relative to the daemon process. It
@@ -40,8 +42,13 @@ const (
 // it runs on sherpa-onnx. Whether that directory exists is a separate
 // question, answered where the model is actually loaded.
 func RuntimeFor(name string) Runtime {
-	if m, ok := Lookup(name); ok && m.Engine != "sherpa" {
-		return RuntimeWhisper
+	if m, ok := Lookup(name); ok {
+		switch m.Engine {
+		case "whisper":
+			return RuntimeWhisper
+		case "llama":
+			return RuntimeLlama
+		}
 	}
 	return RuntimeSherpa
 }
@@ -88,7 +95,7 @@ func Select(model, placement, server string) (Selection, error) {
 	}
 
 	if server != "" {
-		if rt != RuntimeWhisper {
+		if rt != RuntimeWhisper && rt != RuntimeLlama {
 			return Selection{}, fmt.Errorf(
 				"models: advanced.server names an HTTP transcription server, which model %q cannot use — it runs on %s, and mavor has no remote placement for it",
 				model, rt)
@@ -106,7 +113,7 @@ func Select(model, placement, server string) (Selection, error) {
 	if placement == "subprocess" {
 		if rt != RuntimeWhisper {
 			return Selection{}, fmt.Errorf(
-				"models: advanced.placement = \"subprocess\" is not available for model %q — it runs %s in the daemon's own process, and there is no per-utterance command to spawn",
+				"models: advanced.placement = \"subprocess\" is not available for model %q — it runs on %s rather than a per-utterance whisper-cli command",
 				model, rt)
 		}
 		sel.Placement = PlacementSubprocess
@@ -118,6 +125,9 @@ func Select(model, placement, server string) (Selection, error) {
 	case RuntimeWhisper:
 		sel.Placement = PlacementLocalServer
 		sel.Reason = "whisper models default to a supervised warm whisper-server"
+	case RuntimeLlama:
+		sel.Placement = PlacementLocalServer
+		sel.Reason = "llama.cpp models run in a supervised warm llama-server"
 	default:
 		sel.Placement = PlacementInProcess
 		sel.Reason = "sherpa models are linked into the daemon and stay resident"

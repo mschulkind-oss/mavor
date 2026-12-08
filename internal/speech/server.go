@@ -81,24 +81,33 @@ func (s *ServerTranscriber) Close() error {
 
 // Transcribe sends the WAV file at wavPath to the server and returns the transcribed text.
 func (s *ServerTranscriber) Transcribe(ctx context.Context, wavPath string) (string, error) {
-	gpu := s.Supervisor != nil && s.Supervisor.GPUEnabled()
-	text, err := s.transcribeOnce(ctx, wavPath)
+	return runSupervisedWithGPUFallback(ctx, wavPath, s.Supervisor, s.transcribeOnce)
+}
+
+func runSupervisedWithGPUFallback(
+	ctx context.Context,
+	wavPath string,
+	sup *Supervisor,
+	once func(context.Context, string) (string, error),
+) (string, error) {
+	gpu := sup != nil && sup.GPUEnabled()
+	text, err := once(ctx, wavPath)
 	var serverErr *inferenceServerError
-	if err == nil || s.Supervisor == nil || ctx.Err() != nil ||
-		!errors.As(err, &serverErr) || !s.Supervisor.CPUFallbackAllowed() || !s.Supervisor.GPUEnabled() {
-		if err != nil && gpu && s.Supervisor != nil && s.Supervisor.GPUEnabled() && ctx.Err() == nil && errors.As(err, &serverErr) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || sup == nil || ctx.Err() != nil ||
+		!errors.As(err, &serverErr) || !sup.CPUFallbackAllowed() || !sup.GPUEnabled() {
+		if err != nil && gpu && sup != nil && sup.GPUEnabled() && ctx.Err() == nil && errors.As(err, &serverErr) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			if _, wavErr := readFinalPCM(wavPath); wavErr == nil {
 				return text, &GPURequestError{Err: err}
 			}
 		}
 		return text, err
 	}
-	if cpuErr := s.Supervisor.FallbackToCPU(ctx, err); cpuErr != nil {
+	if cpuErr := sup.FallbackToCPU(ctx, err); cpuErr != nil {
 		return "", errors.Join(err, cpuErr)
 	}
 	// Nothing has been emitted yet. Replay the same WAV, not preview text or
 	// a new recording, and never recursively retry a failed CPU request.
-	text, cpuErr := s.transcribeOnce(ctx, wavPath)
+	text, cpuErr := once(ctx, wavPath)
 	if cpuErr != nil {
 		return "", errors.Join(err, cpuErr)
 	}
@@ -278,9 +287,15 @@ func (s *ServerTranscriber) candidateURLs() []string {
 
 // baseURL turns the configured endpoint into an origin the http client can
 // use. A Unix socket has no host, so it gets a placeholder: the dialer in
-// buildClient ignores it and connects to the socket path.
+// buildHTTPClient ignores it and connects to the socket path.
 func (s *ServerTranscriber) baseURL() string {
-	endpoint := s.target()
+	return httpBaseURL(s.target())
+}
+
+func httpBaseURL(endpoint string) string {
+	if endpoint == "" {
+		return ""
+	}
 	if isUnix, _ := IsUnixSocket(endpoint); isUnix {
 		return "http://localhost"
 	}
@@ -294,12 +309,16 @@ func (s *ServerTranscriber) baseURL() string {
 // somewhere other than the configured endpoint, and it is the supervisor that
 // knows where — see Supervisor.Endpoint.
 func (s *ServerTranscriber) target() string {
-	if s.Supervisor != nil {
-		if ep := s.Supervisor.Endpoint(); ep != "" {
+	return supervisedTarget(s.Supervisor, s.Endpoint)
+}
+
+func supervisedTarget(sup *Supervisor, endpoint string) string {
+	if sup != nil {
+		if ep := sup.Endpoint(); ep != "" {
 			return ep
 		}
 	}
-	return s.Endpoint
+	return endpoint
 }
 
 // rememberURL records which of the known paths answered, so the next call
@@ -335,7 +354,11 @@ func (s *ServerTranscriber) client() *http.Client {
 }
 
 func (s *ServerTranscriber) buildClient() *http.Client {
-	isUnix, socketPath := IsUnixSocket(s.target())
+	return buildHTTPClient(s.target())
+}
+
+func buildHTTPClient(target string) *http.Client {
+	isUnix, socketPath := IsUnixSocket(target)
 	if isUnix {
 		transport := &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
