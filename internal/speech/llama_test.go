@@ -235,6 +235,12 @@ func TestLlamaTranscriberChatProtocolAndErrors(t *testing.T) {
 		t.Errorf("instruction %q does not contain vocabulary prompt", textPart)
 	}
 
+	vox := NewLlamaTranscriber(srv.URL)
+	vox.Model = "voxtral-mini-3b"
+	if got := vox.chatInstruction(); strings.Contains(strings.ToLower(got), "transcribe") {
+		t.Errorf("voxtral chatInstruction %q contains \"transcribe\", which triggers model refusal", got)
+	}
+
 	// HTTP 400 is a plain error (not GPU fallback / inferenceServerError).
 	statusCode = http.StatusBadRequest
 	_, err = lt.Transcribe(context.Background(), wavPath)

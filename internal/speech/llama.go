@@ -132,7 +132,13 @@ func (l *LlamaTranscriber) baseURL() string {
 }
 
 func (l *LlamaTranscriber) chatInstruction() string {
-	const base = "Transcribe this audio file."
+	base := "Transcribe this audio file."
+	if strings.HasPrefix(l.Model, "voxtral-") {
+		// Voxtral Mini 3B's chat tuning refuses requests containing "transcribe"
+		// as if text-only, but returns a clean verbatim transcript when asked
+		// what the speaker is saying.
+		base = "What is the speaker saying? Output only the exact spoken words, with no intro, explanation, or quotation marks."
+	}
 	if l.Prompt == "" {
 		return base
 	}
