@@ -19,7 +19,7 @@ import (
 type KnownModel struct {
 	Name        string // canonical name, as typed to `mavor models pull`
 	Engine      string // "whisper" or "sherpa"
-	Family      string // "Whisper", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer"
+	Family      string // "Whisper", "NeMo", "Nemotron", "Cohere", "Moonshine", "SenseVoice", "Paraformer", "Zipformer", "Qwen3"
 	Description string
 	URL         string
 	Format      string // "raw", "tar.bz2", "tar.gz", "tgz", "tar"
@@ -52,6 +52,11 @@ type KnownModel struct {
 	// biasing by boosting paths during transducer beam search, so the CTC and
 	// encoder-decoder models cannot use one however they are configured.
 	Transducer bool
+
+	// PromptHotwords reports a Qwen3-ASR family model that accepts a
+	// comma-separated hotwords list via OfflineQwen3ASRModelConfig.Hotwords
+	// during greedy decoding, without transducer beam search or boost.
+	PromptHotwords bool
 
 	// Speed is a relative tier — "very fast" through "very slow" — ordering
 	// the catalog by how long a transcription takes. It is a rough ordering
@@ -271,6 +276,42 @@ var Catalog = []KnownModel{
 		Vocabulary:   "hotwords supported (transducer)",
 	},
 	{
+		Name:   "parakeet-tdt-0.6b-ultra",
+		Engine: "sherpa", Family: "NeMo",
+		Description:  "NeMo Parakeet TDT 0.6B Ultra (Moondream post-trained v3), INT8 — 25 European languages",
+		URL:          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8.tar.bz2",
+		Format:       "tar.bz2",
+		DownloadSize: 487134290,
+		Languages:    "multi (25)",
+		Transducer:   true,
+		Speed:        "moderate",
+		Vocabulary:   "hotwords supported (transducer)",
+	},
+	{
+		Name:   "parakeet-tdt-0.6b-redux",
+		Engine: "sherpa", Family: "NeMo",
+		Description:  "NeMo Parakeet TDT 0.6B Redux (Moondream compressed v3), INT8 — smaller footprint, 25 European languages",
+		URL:          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8.tar.bz2",
+		Format:       "tar.bz2",
+		DownloadSize: 327703955,
+		Languages:    "multi (25)",
+		Transducer:   true,
+		Speed:        "moderate",
+		Vocabulary:   "hotwords supported (transducer)",
+	},
+	{
+		Name:   "parakeet-tdt-110m",
+		Engine: "sherpa", Family: "NeMo",
+		Description:  "NeMo Parakeet TDT 110M, INT8 — lightweight English transducer",
+		URL:          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
+		Format:       "tar.bz2",
+		DownloadSize: 108035095,
+		Languages:    "en",
+		Transducer:   true,
+		Speed:        "fast",
+		Vocabulary:   "hotwords supported (transducer)",
+	},
+	{
 		// Named for the artifact it actually downloads. The former name,
 		// parakeet-tdt-1.1b, described a 1.1B model but fetched this 0.6B one.
 		Name:   "parakeet-unified-en",
@@ -446,6 +487,46 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Speed:        "fast",
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
+	},
+	{
+		Name:   "moonshine-v2-tiny",
+		Engine: "sherpa", Family: "Moonshine",
+		Description:  "Moonshine v2 Tiny, 27M parameters, quantized ORT — merged decoder, compact footprint",
+		URL:          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
+		Format:       "tar.bz2",
+		DownloadSize: 29858559,
+		Languages:    "en",
+		Speed:        "very fast",
+		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
+	},
+	{
+		Name:   "moonshine-v2-base",
+		Engine: "sherpa", Family: "Moonshine",
+		Description:  "Moonshine v2 Base, 62M parameters, quantized ORT — merged decoder",
+		URL:          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
+		Format:       "tar.bz2",
+		DownloadSize: 111266225,
+		Languages:    "en",
+		Speed:        "fast",
+		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
+	},
+
+	// ---- Alibaba Qwen3-ASR (sherpa-onnx) -----------------------------------
+	// Note: Reson8 Rumble-2-Flash (2026-12-04, also Qwen3-ASR architecture)
+	// requires k2-fsa/sherpa-onnx#4395 (merged after v2.0.3) to load its
+	// added tokens and control prompt; add it once sherpa-onnx-go releases
+	// v2.0.4+.
+	{
+		Name:   "qwen3-asr-0.6b",
+		Engine: "sherpa", Family: "Qwen3",
+		Description:    "Alibaba Qwen3-ASR 0.6B, INT8 — multilingual with prompt hotwords",
+		URL:            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+		Format:         "tar.bz2",
+		DownloadSize:   878702423,
+		Languages:      "multi (30+)",
+		PromptHotwords: true,
+		Speed:          "slow",
+		Vocabulary:     "hotwords supported (comma-separated prompt list)",
 	},
 
 	// ---- FunASR (sherpa-onnx) ----------------------------------------------

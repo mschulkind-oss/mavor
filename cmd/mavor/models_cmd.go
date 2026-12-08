@@ -795,6 +795,9 @@ func describeSherpaModel(name, dirPath string) string {
 			if strings.Contains(lower, "paraformer") {
 				return "Sherpa ONNX / Paraformer"
 			}
+			if strings.Contains(lower, "qwen3") {
+				return "Sherpa ONNX / Qwen3"
+			}
 		}
 	}
 	return "Sherpa ONNX"
@@ -808,7 +811,7 @@ func containsModelFiles(dir string) bool {
 	for _, e := range entries {
 		if !e.IsDir() {
 			name := strings.ToLower(e.Name())
-			if strings.HasSuffix(name, ".onnx") || strings.HasSuffix(name, ".bin") || strings.HasSuffix(name, ".pt") {
+			if strings.HasSuffix(name, ".onnx") || strings.HasSuffix(name, ".ort") || strings.HasSuffix(name, ".bin") || strings.HasSuffix(name, ".pt") {
 				return true
 			}
 		}

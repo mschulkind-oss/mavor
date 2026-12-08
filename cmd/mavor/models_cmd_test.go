@@ -27,6 +27,7 @@ func TestKnownModelsCatalog(t *testing.T) {
 		},
 		"NeMo": {
 			"fastconformer-streaming", "parakeet-tdt-0.6b", "parakeet-tdt-0.6b-v2",
+			"parakeet-tdt-0.6b-ultra", "parakeet-tdt-0.6b-redux", "parakeet-tdt-110m",
 			"parakeet-unified-en", "parakeet-unified-en-streaming-240ms",
 			"parakeet-ctc", "canary-1b", "canary-180m",
 		},
@@ -38,7 +39,10 @@ func TestKnownModelsCatalog(t *testing.T) {
 			"cohere-transcribe",
 		},
 		"Moonshine": {
-			"moonshine-tiny", "moonshine-base",
+			"moonshine-tiny", "moonshine-base", "moonshine-v2-tiny", "moonshine-v2-base",
+		},
+		"Qwen3": {
+			"qwen3-asr-0.6b",
 		},
 		"SenseVoice": {
 			"sensevoice-small",
@@ -136,6 +140,7 @@ func TestEveryCatalogNameBeginsWithItsFamily(t *testing.T) {
 		"SenseVoice": {"sensevoice-"},
 		"Paraformer": {"paraformer"},
 		"Zipformer":  {"zipformer-"},
+		"Qwen3":      {"qwen3-"},
 	}
 
 	for _, m := range models.Catalog {
@@ -728,19 +733,20 @@ func TestEveryModelDeclaresItsProperties(t *testing.T) {
 	}
 }
 
-// Vocabulary biasing in sherpa-onnx is a transducer feature; the CTC and
-// encoder-decoder models cannot take hotwords however they are configured.
+// Vocabulary biasing in sherpa-onnx is supported via transducer beam search
+// or Qwen3-ASR prompt hotwords; CTC and other encoder-decoder models cannot
+// take hotwords however they are configured.
 func TestOnlyTransducersClaimHotwordSupport(t *testing.T) {
 	for _, m := range models.Catalog {
 		claims := strings.Contains(m.Vocabulary, "hotwords")
 		if claims && m.Engine != "sherpa" {
 			t.Errorf("model %q claims hotwords, which only the sherpa engine supports", m.Name)
 		}
-		if claims && !m.Transducer {
-			t.Errorf("model %q claims hotwords but is not a transducer", m.Name)
+		if claims && !m.Transducer && !m.PromptHotwords {
+			t.Errorf("model %q claims hotwords but is neither a transducer nor a prompt-hotwords model", m.Name)
 		}
-		if !claims && m.Transducer && m.Engine == "sherpa" {
-			t.Errorf("transducer %q should support hotwords but does not claim it", m.Name)
+		if !claims && (m.Transducer || m.PromptHotwords) && m.Engine == "sherpa" {
+			t.Errorf("model %q supports hotwords but does not claim it", m.Name)
 		}
 	}
 }
@@ -1017,6 +1023,7 @@ func TestDescribeSherpaModelNamesTheFamilyOfAHandInstalledModel(t *testing.T) {
 		{"canary", "sherpa-onnx-nemo-canary-1b-v2-int8", "Sherpa ONNX / NeMo Canary"},
 		{"parakeet", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "Sherpa ONNX / NeMo Parakeet"},
 		{"moonshine", "sherpa-onnx-moonshine-tiny-en-int8", "Sherpa ONNX / Moonshine"},
+		{"qwen3", "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25", "Sherpa ONNX / Qwen3"},
 		{"unrecognised", "some-model-someone-converted", "Sherpa ONNX"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1054,5 +1061,18 @@ func TestDescribeSherpaModelPrefersTheCatalogOverTheFiles(t *testing.T) {
 	}
 	if got := describeSherpaModel("cohere-transcribe", dir); got != "Sherpa ONNX / Cohere" {
 		t.Errorf("describeSherpaModel = %q, want the catalog's family", got)
+	}
+}
+
+func TestContainsModelFilesRecognizesORT(t *testing.T) {
+	dir := t.TempDir()
+	if containsModelFiles(dir) {
+		t.Fatal("empty directory reported as containing model files")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "encoder_model.ort"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !containsModelFiles(dir) {
+		t.Error("containsModelFiles returned false for .ort file")
 	}
 }

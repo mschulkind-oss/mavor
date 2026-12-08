@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	sherpa_onnx "github.com/k2-fsa/sherpa-onnx-go/sherpa_onnx"
+	sherpa_onnx "github.com/k2-fsa/sherpa-onnx-go/v2/sherpa_onnx"
 	"github.com/mschulkind-oss/mavor/internal/config"
 )
 
@@ -335,6 +335,18 @@ func newCGOOfflineRecognizer(_ config.Config, sc SherpaOfflineConfig, _ *slog.Lo
 				Language:                    sc.Cohere.Language,
 				UsePunct:                    boolToInt(sc.Cohere.UsePunct),
 				UseInverseTextNormalization: boolToInt(sc.Cohere.UseInverseTextNormalization),
+			},
+			Qwen3ASR: sherpa_onnx.OfflineQwen3ASRModelConfig{
+				ConvFrontend: sc.Qwen3ASR.ConvFrontend,
+				Encoder:      sc.Qwen3ASR.Encoder,
+				Decoder:      sc.Qwen3ASR.Decoder,
+				Tokenizer:    sc.Qwen3ASR.Tokenizer,
+				Hotwords:     sc.Qwen3ASR.Hotwords,
+				MaxTotalLen:  sc.Qwen3ASR.MaxTotalLen,
+				MaxNewTokens: sc.Qwen3ASR.MaxNewTokens,
+				Temperature:  sc.Qwen3ASR.Temperature,
+				TopP:         sc.Qwen3ASR.TopP,
+				Seed:         sc.Qwen3ASR.Seed,
 			},
 			Tokens:     sc.Tokens,
 			NumThreads: sc.NumThreads,

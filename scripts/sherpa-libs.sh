@@ -17,7 +17,7 @@
 # every archive.
 set -euo pipefail
 
-module=github.com/k2-fsa/sherpa-onnx-go-linux
+module=github.com/k2-fsa/sherpa-onnx-go-linux/v2
 libs=(libonnxruntime.so libsherpa-onnx-c-api.so)
 
 # The module directory is asked for with `-f`, whose argument is a Go

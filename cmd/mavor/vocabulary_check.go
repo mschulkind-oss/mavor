@@ -53,7 +53,9 @@ func checkVocabulary() (bool, string) {
 	}
 
 	msg := fmt.Sprintf("%d phrase(s) → %s", len(vocab.Phrases), vocabularyMechanism(cfg, vocab))
-	if vocab.Boost > boostLikelyToInsert {
+	known, inCatalog := models.Lookup(cfg.Model)
+	usesBoost := models.RuntimeFor(cfg.Model) == models.RuntimeSherpa && (!inCatalog || known.Transducer)
+	if usesBoost && vocab.Boost > boostLikelyToInsert {
 		msg += fmt.Sprintf("; boost = %.1f is above %.1f, which is likely to insert listed words where they were not said",
 			vocab.Boost, boostLikelyToInsert)
 	}
@@ -84,6 +86,8 @@ func vocabularyMechanism(cfg config.Config, vocab speech.Vocabulary) string {
 	case known.Transducer:
 		return fmt.Sprintf("a hotwords file at %s, with boost %.1f, decoded by modified beam search",
 			speech.HotwordsPath(cfg), vocab.Boost)
+	case known.PromptHotwords:
+		return "comma-separated hotwords in the Qwen3-ASR prompt (boost is unused)"
 	default:
 		return fmt.Sprintf("nothing: %q is not a transducer, and sherpa-onnx biases only inside transducer beam search, so the phrases are ignored",
 			cfg.Model)

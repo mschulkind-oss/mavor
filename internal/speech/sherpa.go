@@ -34,6 +34,7 @@ const (
 	ModelTypeWhisper      SherpaModelType = "whisper"       // Whisper ONNX
 	ModelTypeCanary       SherpaModelType = "canary"        // NVIDIA NeMo Canary
 	ModelTypeCohere       SherpaModelType = "cohere"        // Cohere Transcribe
+	ModelTypeQwen3ASR     SherpaModelType = "qwen3_asr"     // Alibaba Qwen3-ASR
 )
 
 // CanaryModelConfig configures NVIDIA's Canary models, which are attention
@@ -126,6 +127,20 @@ type WhisperModelConfig struct {
 	Task     string
 }
 
+// Qwen3ASRModelConfig configures offline Qwen3-ASR models.
+type Qwen3ASRModelConfig struct {
+	ConvFrontend string
+	Encoder      string
+	Decoder      string
+	Tokenizer    string
+	Hotwords     string
+	MaxTotalLen  int
+	MaxNewTokens int
+	Temperature  float32
+	TopP         float32
+	Seed         int
+}
+
 // OnlineTransducerConfig configures online/streaming transducer models.
 type OnlineTransducerConfig struct {
 	Encoder string
@@ -156,6 +171,7 @@ type SherpaOfflineConfig struct {
 	Whisper        WhisperModelConfig
 	Canary         CanaryModelConfig
 	Cohere         CohereModelConfig
+	Qwen3ASR       Qwen3ASRModelConfig
 	Tokens         string
 	NumThreads     int
 	Provider       string
@@ -550,14 +566,38 @@ func containsSherpaModelFiles(dir string) bool {
 			continue
 		}
 		name := strings.ToLower(e.Name())
-		if strings.HasSuffix(name, ".onnx") {
+		if strings.HasSuffix(name, ".onnx") || strings.HasSuffix(name, ".ort") {
 			hasOnnx = true
 		}
 		if name == "tokens.txt" || name == "bpe.model" || name == "vocab.txt" {
 			hasTokens = true
 		}
 	}
-	return hasOnnx && hasTokens
+	if hasOnnx && hasTokens {
+		return true
+	}
+	return findFile(dir, "conv_frontend.onnx", "conv_frontend.int8.onnx") != "" &&
+		findQwen3TokenizerDir(dir) != ""
+}
+
+// findQwen3TokenizerDir locates the tokenizer directory for Qwen3-ASR models,
+// checking <modelDir>/tokenizer first and then <modelDir> itself. All three
+// files sherpa-onnx's OfflineQwen3ASRModelConfig::Validate checks must exist.
+func findQwen3TokenizerDir(modelDir string) string {
+	for _, cand := range []string{filepath.Join(modelDir, "tokenizer"), modelDir} {
+		ok := true
+		for _, f := range []string{"vocab.json", "merges.txt", "tokenizer_config.json"} {
+			fi, err := os.Stat(filepath.Join(cand, f))
+			if err != nil || fi.IsDir() {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return cand
+		}
+	}
+	return ""
 }
 
 // DetectSherpaModelType inspects the directory contents and model name to determine model architecture.
@@ -592,11 +632,19 @@ func DetectSherpaModel(modelDir string, modelName string) (SherpaModelInfo, erro
 	// matter what it actually is.
 	cleanName := strings.ToLower(filepath.Base(strings.TrimRight(modelName, string(filepath.Separator))))
 
-	// Moonshine is unmistakable: it is the only architecture that ships a
-	// separate preprocessor.
+	// Moonshine is unmistakable: v1 ships a separate preprocessor and v2 ships
+	// a merged decoder / .ort encoder+decoder layout.
 	if findFile(modelDir, "preprocess.onnx", "preprocessor.onnx", "preprocess.int8.onnx",
-		"preprocessor.int8.onnx", "merged_decoder.onnx", "uncached_decode*.onnx") != "" {
+		"preprocessor.int8.onnx", "merged_decoder.onnx", "merged_decoder.int8.onnx",
+		"merged_decoder.ort", "decoder_model_merged.ort", "decoder_model_merged.onnx",
+		"decoder_model_merged.int8.onnx", "encoder_model.ort", "uncached_decode*.onnx") != "" {
 		return SherpaModelInfo{Type: ModelTypeMoonshine}, nil
+	}
+
+	// Qwen3-ASR always ships conv_frontend. Must run before
+	// the encoder+decoder check below so it is not misread as Canary.
+	if findFile(modelDir, "conv_frontend.onnx", "conv_frontend.int8.onnx") != "" {
+		return SherpaModelInfo{Type: ModelTypeQwen3ASR}, nil
 	}
 
 	// Encoder + decoder + joiner is a transducer, whatever it is called. The
@@ -767,6 +815,10 @@ func resolveDecoding(cfg config.Config, modelType SherpaModelType, logger *slog.
 		return greedy
 	}
 
+	if modelType == ModelTypeQwen3ASR {
+		return greedy
+	}
+
 	if modelType != ModelTypeTransducer {
 		logger.Info("speech: vocabulary is configured but this model cannot be biased; sherpa-onnx boosts phrases only inside transducer beam search",
 			"model", cfg.Model, "model_type", string(modelType), "phrases", len(vocab.Phrases))
@@ -810,9 +862,12 @@ func BuildSherpaOfflineConfig(cfg config.Config) (SherpaOfflineConfig, error) {
 		return SherpaOfflineConfig{}, err
 	}
 
-	tokens := findFile(modelDir, "tokens.txt", "bpe.model", "vocab.txt", "tokens.json")
-	if tokens == "" {
-		return SherpaOfflineConfig{}, fmt.Errorf("speech: sherpa tokens file (tokens.txt/bpe.model) not found in %s", modelDir)
+	var tokens string
+	if modelType != ModelTypeQwen3ASR {
+		tokens = findFile(modelDir, "tokens.txt", "bpe.model", "vocab.txt", "tokens.json")
+		if tokens == "" {
+			return SherpaOfflineConfig{}, fmt.Errorf("speech: sherpa tokens file (tokens.txt/bpe.model) not found in %s", modelDir)
+		}
 	}
 
 	threads := cfg.Advanced.Threads
@@ -858,10 +913,12 @@ func BuildSherpaOfflineConfig(cfg config.Config) (SherpaOfflineConfig, error) {
 
 	case ModelTypeMoonshine:
 		pre := findFile(modelDir, "preprocess.onnx", "preprocessor.onnx", "preprocess.int8.onnx")
-		enc := findFile(modelDir, "encode.onnx", "encoder.onnx", "encode.int8.onnx", "encoder.int8.onnx")
+		enc := findFile(modelDir, "encode.onnx", "encoder.onnx", "encode.int8.onnx", "encoder.int8.onnx",
+			"encoder_model.ort", "encoder_model.onnx", "encoder_model.int8.onnx")
 		uncached := findFile(modelDir, "uncached_decode.onnx", "uncached_decoder.onnx", "uncached_decode.int8.onnx")
 		cached := findFile(modelDir, "cached_decode.onnx", "cached_decoder.onnx", "cached_decode.int8.onnx")
-		merged := findFile(modelDir, "merged_decoder.onnx", "merged_decode.onnx", "merged_decoder.int8.onnx")
+		merged := findFile(modelDir, "merged_decoder.onnx", "merged_decode.onnx", "merged_decoder.int8.onnx",
+			"merged_decoder.ort", "decoder_model_merged.ort", "decoder_model_merged.onnx", "decoder_model_merged.int8.onnx")
 
 		if enc == "" {
 			return SherpaOfflineConfig{}, fmt.Errorf("speech: moonshine model in %s missing encoder onnx file", modelDir)
@@ -962,6 +1019,33 @@ func BuildSherpaOfflineConfig(cfg config.Config) (SherpaOfflineConfig, error) {
 			Decoder:  dec,
 			Language: "en",
 			Task:     "transcribe",
+		}
+
+	case ModelTypeQwen3ASR:
+		convFrontend := findFile(modelDir, "conv_frontend.onnx", "conv_frontend.int8.onnx")
+		enc := findFile(modelDir, "encoder.onnx", "encoder.int8.onnx", "encoder-*.onnx")
+		dec := findFile(modelDir, "decoder.onnx", "decoder.int8.onnx", "decoder-*.onnx")
+		tokDir := findQwen3TokenizerDir(modelDir)
+		if convFrontend == "" || enc == "" || dec == "" || tokDir == "" {
+			return SherpaOfflineConfig{}, fmt.Errorf("speech: qwen3-asr model in %s requires conv_frontend, encoder, decoder, and tokenizer files (found: conv_frontend=%q, encoder=%q, decoder=%q, tokenizer=%q)",
+				modelDir, convFrontend, enc, dec, tokDir)
+		}
+		vocab := LoadVocabulary(cfg, nil)
+		hotwords := ""
+		if !vocab.Empty() {
+			hotwords = strings.Join(vocab.Phrases, ",")
+		}
+		sc.Qwen3ASR = Qwen3ASRModelConfig{
+			ConvFrontend: convFrontend,
+			Encoder:      enc,
+			Decoder:      dec,
+			Tokenizer:    tokDir,
+			Hotwords:     hotwords,
+			MaxTotalLen:  512,
+			MaxNewTokens: 256,
+			Temperature:  1e-6,
+			TopP:         0.8,
+			Seed:         42,
 		}
 	}
 

@@ -109,3 +109,18 @@ func TestVocabularyCheckFailsOnAnUnreadableFile(t *testing.T) {
 		t.Errorf("msg = %q, want it said the words still apply", msg)
 	}
 }
+
+func TestVocabularyCheckReportsPromptHotwordsForQwen3ASR(t *testing.T) {
+	writeVocabConfig(t, "model = \"qwen3-asr-0.6b\"\n\n[vocabulary]\nwords = [\"mavor\", \"wlroots\"]\nboost = 9.0\n")
+
+	ok, msg := checkVocabulary()
+	if !ok {
+		t.Errorf("check failed: %s", msg)
+	}
+	if !strings.Contains(msg, "2 phrase(s)") || !strings.Contains(msg, "Qwen3-ASR prompt") {
+		t.Errorf("msg = %q, want prompt hotwords mechanism", msg)
+	}
+	if strings.Contains(msg, "insert listed words") {
+		t.Errorf("msg = %q, should not warn about transducer boost", msg)
+	}
+}

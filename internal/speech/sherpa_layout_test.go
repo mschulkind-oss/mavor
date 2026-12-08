@@ -136,6 +136,23 @@ func TestDetectRecognizesEveryCataloguedLayout(t *testing.T) {
 			wantType: ModelTypeMoonshine,
 		},
 		{
+			name:      "moonshine v2 is identified by its merged decoder and .ort encoder",
+			modelName: "moonshine-v2-tiny",
+			files: []string{
+				"encoder_model.ort", "decoder_model_merged.ort", "tokens.txt",
+			},
+			wantType: ModelTypeMoonshine,
+		},
+		{
+			name:      "qwen3-asr is identified by conv_frontend",
+			modelName: "qwen3-asr-0.6b",
+			files: []string{
+				"conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+				"tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json",
+			},
+			wantType: ModelTypeQwen3ASR,
+		},
+		{
 			name:      "sensevoice is a lone model.onnx named sensevoice",
 			modelName: "sensevoice-small",
 			files:     []string{"model.onnx", "model.int8.onnx", "tokens.txt"},
@@ -520,5 +537,92 @@ func TestStreamingDetectionRejectsNonStreamingInTheModelName(t *testing.T) {
 	}
 	if info.Streaming {
 		t.Error("a model named non-streaming was detected as streaming")
+	}
+}
+
+func TestBuildOfflineConfigForMoonshineV2PopulatesORTFields(t *testing.T) {
+	dir := writeLayout(t, "moonshine-v2-tiny",
+		"encoder_model.ort", "decoder_model_merged.ort", "tokens.txt")
+	if !containsSherpaModelFiles(dir) {
+		t.Fatal("containsSherpaModelFiles returned false for Moonshine v2 .ort layout")
+	}
+
+	sc, err := BuildSherpaOfflineConfig(config.Config{Model: dir})
+	if err != nil {
+		t.Fatalf("BuildSherpaOfflineConfig: %v", err)
+	}
+	if sc.ModelType != ModelTypeMoonshine {
+		t.Fatalf("model type = %q, want moonshine", sc.ModelType)
+	}
+	if sc.Moonshine.Encoder == "" || sc.Moonshine.MergedDecoder == "" {
+		t.Errorf("moonshine v2 config missing encoder or merged decoder: %+v", sc.Moonshine)
+	}
+	if sc.Moonshine.Preprocessor != "" {
+		t.Errorf("moonshine v2 Preprocessor = %q, want empty", sc.Moonshine.Preprocessor)
+	}
+}
+
+func TestBuildOfflineConfigForQwen3ASRPopulatesFieldsWithoutTokensTxt(t *testing.T) {
+	dir := writeLayout(t, "qwen3-asr-0.6b",
+		"conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+		"tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")
+	if !containsSherpaModelFiles(dir) {
+		t.Fatal("containsSherpaModelFiles returned false for Qwen3-ASR layout without tokens.txt")
+	}
+
+	sc, err := BuildSherpaOfflineConfig(config.Config{Model: dir})
+	if err != nil {
+		t.Fatalf("BuildSherpaOfflineConfig: %v", err)
+	}
+	if sc.ModelType != ModelTypeQwen3ASR {
+		t.Fatalf("model type = %q, want qwen3_asr", sc.ModelType)
+	}
+	if sc.Tokens != "" {
+		t.Errorf("Tokens = %q, want empty for Qwen3-ASR", sc.Tokens)
+	}
+	if sc.Qwen3ASR.ConvFrontend == "" || sc.Qwen3ASR.Encoder == "" || sc.Qwen3ASR.Decoder == "" || sc.Qwen3ASR.Tokenizer == "" {
+		t.Errorf("qwen3-asr config incomplete: %+v", sc.Qwen3ASR)
+	}
+	if sc.Qwen3ASR.MaxTotalLen != 512 || sc.Qwen3ASR.MaxNewTokens != 256 {
+		t.Errorf("unexpected token limits: %+v", sc.Qwen3ASR)
+	}
+	if sc.Canary.Encoder != "" {
+		t.Errorf("qwen3-asr also populated Canary: %+v", sc.Canary)
+	}
+}
+
+func TestBuildOfflineConfigForQwen3ASRPasesHotwordsInGreedyMode(t *testing.T) {
+	dir := writeLayout(t, "qwen3-asr-0.6b",
+		"conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+		"tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")
+	cfg := config.Config{
+		Model:      dir,
+		Vocabulary: config.Vocabulary{Words: []string{"mavor", "wlroots"}},
+	}
+
+	sc, err := BuildSherpaOfflineConfig(cfg)
+	if err != nil {
+		t.Fatalf("BuildSherpaOfflineConfig: %v", err)
+	}
+	if sc.DecodingMethod != "greedy_search" {
+		t.Errorf("DecodingMethod = %q, want greedy_search", sc.DecodingMethod)
+	}
+	if sc.HotwordsFile != "" {
+		t.Errorf("HotwordsFile = %q, want empty", sc.HotwordsFile)
+	}
+	if sc.Qwen3ASR.Hotwords != "mavor,wlroots" {
+		t.Errorf("Qwen3ASR.Hotwords = %q, want %q", sc.Qwen3ASR.Hotwords, "mavor,wlroots")
+	}
+}
+
+func TestBuildOfflineConfigForQwen3ASRErrorsOnMissingTokenizerFiles(t *testing.T) {
+	dir := writeLayout(t, "qwen3-asr-0.6b",
+		"conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+		"tokenizer/vocab.json")
+	if containsSherpaModelFiles(dir) {
+		t.Error("containsSherpaModelFiles returned true despite incomplete tokenizer directory")
+	}
+	if _, err := BuildSherpaOfflineConfig(config.Config{Model: dir}); err == nil {
+		t.Fatal("expected error for incomplete Qwen3-ASR tokenizer directory")
 	}
 }
