@@ -337,8 +337,24 @@ crisp-gpu-build version="v0.8.57":
             missing_tools+=("$cmd")
         fi
     done
+    has_vulkan_headers=0
+    for inc in /usr/include/vulkan/vulkan.h /usr/local/include/vulkan/vulkan.h "${VULKAN_SDK:-}/include/vulkan/vulkan.h"; do
+        if [ -f "$inc" ]; then
+            has_vulkan_headers=1
+            break
+        fi
+    done
+    if [ "$has_vulkan_headers" -eq 0 ] && command -v pkg-config >/dev/null 2>&1 && pkg-config --exists vulkan 2>/dev/null; then
+        has_vulkan_headers=1
+    fi
+    if [ "$has_vulkan_headers" -eq 0 ] && compgen -G "/nix/store/*-vulkan-headers-*/include/vulkan/vulkan.h" >/dev/null 2>&1; then
+        has_vulkan_headers=1
+    fi
+    if [ "$has_vulkan_headers" -eq 0 ]; then
+        missing_tools+=("vulkan-headers (vulkan/vulkan.h)")
+    fi
     if [ "${#missing_tools[@]}" -gt 0 ]; then
-        echo "missing build tools for CrispASR (Vulkan): ${missing_tools[*]}" >&2
+        echo "missing build prerequisites for CrispASR (Vulkan): ${missing_tools[*]}" >&2
         echo "install prerequisites for your distro and re-run:" >&2
         echo "  Arch:          sudo pacman -S --needed git cmake ninja shaderc vulkan-headers spirv-headers vulkan-icd-loader" >&2
         echo "  Debian/Ubuntu: sudo apt install -y git cmake ninja-build build-essential glslc libvulkan-dev" >&2
