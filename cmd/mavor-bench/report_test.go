@@ -115,14 +115,13 @@ func TestReportGivesStreamingItsOwnSectionWithFirstToken(t *testing.T) {
 }
 
 func TestReportSaysGPURowsAreNotVRAM(t *testing.T) {
-	// A memory table next to a GPU column invites exactly one wrong reading.
 	out := renderReport(t)
 	memory := section(out, "## Memory", "## Accuracy")
-	if !strings.Contains(memory, "getrusage") {
+	if !strings.Contains(memory, "getrusage") || !strings.Contains(memory, "VmHWM") {
 		t.Error("memory section does not say how peak RSS was measured")
 	}
-	if !strings.Contains(memory, "VRAM") {
-		t.Error("memory section does not say that the GPU rows are host memory, not VRAM")
+	if !strings.Contains(memory, "Peak VRAM") || !strings.Contains(memory, "fdinfo") {
+		t.Error("memory section does not report Peak VRAM from /proc/<pid>/fdinfo")
 	}
 }
 

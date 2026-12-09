@@ -30,10 +30,10 @@ func benchWhisper(ctx context.Context, w whisperRunner, m catalogModel, modelDir
 
 	var times []float64
 	var text string
-	var peak int64
+	var peak, peakVRAM int64
 	for i := 0; i < o.runs; i++ {
 		runCtx, cancel := context.WithTimeout(ctx, o.timeout)
-		out, elapsed, rss, err := w.run(runCtx, modelPath, o.audio)
+		out, elapsed, rss, vram, err := w.run(runCtx, modelPath, o.audio)
 		cancel()
 		if err != nil {
 			res.Failed, res.Error = true, err.Error()
@@ -42,11 +42,13 @@ func benchWhisper(ctx context.Context, w whisperRunner, m catalogModel, modelDir
 		times = append(times, float64(elapsed)/float64(time.Millisecond))
 		text = out
 		peak = max(peak, rss)
+		peakVRAM = max(peakVRAM, vram)
 	}
 
 	res.Runs = len(times)
 	res.TotalMS = median(times)
 	res.PeakRSSKB = peak
+	res.PeakVRAMKB = peakVRAM
 	res.RTF = res.TotalMS / 1000 / audioSec
 	scoreAccuracy(&res, reference, text)
 	return res
@@ -174,6 +176,7 @@ func benchLlama(ctx context.Context, l llamaRunner, m catalogModel, modelDir str
 		return res
 	}
 	res.LoadMS = float64(time.Since(startLoad)) / float64(time.Millisecond)
+	sampler := startMemSampler(lt.Supervisor.PID(), 50*time.Millisecond)
 
 	var times []float64
 	var text string
@@ -184,12 +187,15 @@ func benchLlama(ctx context.Context, l llamaRunner, m catalogModel, modelDir str
 		elapsed := time.Since(t0)
 		cancel()
 		if err != nil {
+			_, _ = sampler.Stop()
 			res.Failed, res.Error = true, err.Error()
 			return res
 		}
 		times = append(times, float64(elapsed)/float64(time.Millisecond))
 		text = out
 	}
+
+	res.PeakRSSKB, res.PeakVRAMKB = sampler.Stop()
 
 	res.Runs = len(times)
 	res.TotalMS = median(times)
@@ -238,6 +244,7 @@ func benchCrisp(ctx context.Context, c crispRunner, m catalogModel, modelDir str
 		return res
 	}
 	res.LoadMS = float64(time.Since(startLoad)) / float64(time.Millisecond)
+	sampler := startMemSampler(st.Supervisor.PID(), 50*time.Millisecond)
 
 	var times []float64
 	var text string
@@ -248,12 +255,15 @@ func benchCrisp(ctx context.Context, c crispRunner, m catalogModel, modelDir str
 		elapsed := time.Since(t0)
 		cancel()
 		if err != nil {
+			_, _ = sampler.Stop()
 			res.Failed, res.Error = true, err.Error()
 			return res
 		}
 		times = append(times, float64(elapsed)/float64(time.Millisecond))
 		text = out
 	}
+
+	res.PeakRSSKB, res.PeakVRAMKB = sampler.Stop()
 
 	res.Runs = len(times)
 	res.TotalMS = median(times)

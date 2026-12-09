@@ -73,7 +73,8 @@ type runResult struct {
 	// it is getrusage(RUSAGE_CHILDREN); for the in-process sherpa engine it
 	// is the delta in this process's VmHWM across the run. The two are not
 	// the same measurement and the report says which is which.
-	PeakRSSKB int64 `json:"peak_rss_kb"`
+	PeakRSSKB  int64 `json:"peak_rss_kb"`
+	PeakVRAMKB int64 `json:"peak_vram_kb,omitempty"`
 
 	// FirstTokenMS is time to the first partial result, and only a streaming
 	// backend has one. It is the number that decides whether a model feels
@@ -157,21 +158,21 @@ func (w whisperRunner) command(ctx context.Context, modelPath, wavPath string) *
 	return cmd
 }
 
-// run transcribes wavPath once, returning the text, wall time, and the peak
-// resident memory of the child process.
-func (w whisperRunner) run(ctx context.Context, modelPath, wavPath string) (text string, elapsed time.Duration, peakKB int64, err error) {
+// run transcribes wavPath once, returning the text, wall time, peak host
+// resident memory, and peak GPU VRAM of the child process.
+func (w whisperRunner) run(ctx context.Context, modelPath, wavPath string) (text string, elapsed time.Duration, peakKB, vramKB int64, err error) {
 	// whisper-cli writes <wav>.txt next to the input, so the run happens in a
 	// scratch copy: benchmarking must not litter the fixtures directory, and
 	// two backends writing the same .txt would race.
 	tmpDir, err := os.MkdirTemp("", "mavor-bench-")
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, 0, err
 	}
 	defer os.RemoveAll(tmpDir)
 
 	scratchWav := filepath.Join(tmpDir, filepath.Base(wavPath))
 	if err := copyFile(wavPath, scratchWav); err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, 0, err
 	}
 
 	cmd := w.command(ctx, modelPath, scratchWav)
@@ -179,21 +180,28 @@ func (w whisperRunner) run(ctx context.Context, modelPath, wavPath string) (text
 	cmd.Stderr = &stderr
 
 	start := time.Now()
-	runErr := cmd.Run()
+	if startErr := cmd.Start(); startErr != nil {
+		return "", 0, 0, 0, fmt.Errorf("%s: %w", w.binary, startErr)
+	}
+	sampler := startMemSampler(cmd.Process.Pid, 50*time.Millisecond)
+	runErr := cmd.Wait()
 	elapsed = time.Since(start)
+	sampledRSS, sampledVRAM := sampler.Stop()
+	vramKB = sampledVRAM
 
 	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
 		peakKB = int64(ru.Maxrss)
 	}
+	peakKB = max(peakKB, sampledRSS)
 	if runErr != nil {
-		return "", elapsed, peakKB, fmt.Errorf("%s: %w: %s", w.binary, runErr, tailLines(stderr.String(), 3))
+		return "", elapsed, peakKB, vramKB, fmt.Errorf("%s: %w: %s", w.binary, runErr, tailLines(stderr.String(), 3))
 	}
 
 	out, err := os.ReadFile(scratchWav + ".txt")
 	if err != nil {
-		return "", elapsed, peakKB, fmt.Errorf("whisper wrote no transcript: %w", err)
+		return "", elapsed, peakKB, vramKB, fmt.Errorf("whisper wrote no transcript: %w", err)
 	}
-	return strings.TrimSpace(string(out)), elapsed, peakKB, nil
+	return strings.TrimSpace(string(out)), elapsed, peakKB, vramKB, nil
 }
 
 // backends reports which ggml backends this whisper build actually brings up.

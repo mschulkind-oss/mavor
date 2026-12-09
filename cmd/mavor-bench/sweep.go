@@ -124,7 +124,7 @@ func benchThreadSweep(ctx context.Context, w whisperRunner, models []catalogMode
 			var peak int64
 			for i := 0; i < o.runs; i++ {
 				runCtx, cancel := context.WithTimeout(ctx, o.timeout)
-				_, elapsed, rss, err := runner.run(runCtx, modelPath, o.audio)
+				_, elapsed, rss, _, err := runner.run(runCtx, modelPath, o.audio)
 				cancel()
 				if err != nil {
 					cell.Failed, cell.Error = true, err.Error()

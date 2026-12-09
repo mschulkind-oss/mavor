@@ -236,16 +236,16 @@ func writeMemoryTable(b *strings.Builder, r *report) {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].PeakRSSKB < rows[j].PeakRSSKB })
 
 	b.WriteString("## Memory\n\n")
-	b.WriteString("Peak resident set size, from `getrusage(RUSAGE_CHILDREN)` — the true\n")
-	b.WriteString("high-water mark of a process that loaded exactly one model. Both engines\n")
-	b.WriteString("are measured the same way: `whisper-cli` is already a subprocess, and\n")
-	b.WriteString("each sherpa model runs in a worker process for the same reason.\n\n")
-	b.WriteString("> [!IMPORTANT]\n")
-	b.WriteString("> None of these are VRAM. The GPU rows report host memory only — nothing\n")
-	b.WriteString("> here measures what the card allocated.\n\n")
-	b.WriteString("| Model | Backend | Peak RSS |\n|---|---|---:|\n")
+	b.WriteString("Peak host resident set size (from `getrusage(RUSAGE_CHILDREN)` and `/proc/<pid>/status` `VmHWM`)\n")
+	b.WriteString("and peak GPU VRAM (from `/proc/<pid>/fdinfo` `drm-resident-vram` / `drm-memory-vram`) for each\n")
+	b.WriteString("child process.\n\n")
+	b.WriteString("| Model | Backend | Peak RSS (RAM) | Peak VRAM |\n|---|---|---:|---:|\n")
 	for _, x := range rows {
-		fmt.Fprintf(b, "| `%s` | %s | %s |\n", x.Model, x.Backend.label(), memString(x.PeakRSSKB))
+		vram := "—"
+		if x.PeakVRAMKB > 0 {
+			vram = memString(x.PeakVRAMKB)
+		}
+		fmt.Fprintf(b, "| `%s` | %s | %s | %s |\n", x.Model, x.Backend.label(), memString(x.PeakRSSKB), vram)
 	}
 	b.WriteString("\n")
 }
