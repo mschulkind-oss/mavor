@@ -312,6 +312,15 @@ crisp-gpu-build version="v0.8.57":
         git clone https://github.com/CrispStrobe/c2pa-audio.git "$src/third_party/c2pa-audio"
         git -C "$src/third_party/c2pa-audio" checkout "$c2pa_sha"
     fi
+    patch_file="$(pwd)/patches/crispasr-realtime-voxtral-kyutai.patch"
+    if [ -f "$patch_file" ]; then
+        if git -C "$src" apply --check "$patch_file" 2>/dev/null; then
+            git -C "$src" apply "$patch_file"
+        elif ! git -C "$src" apply --reverse --check "$patch_file" 2>/dev/null; then
+            echo "error: failed to apply $patch_file cleanly to $src" >&2
+            exit 1
+        fi
+    fi
     prefix_args=()
     if command -v nix-build >/dev/null 2>&1; then
         spirv=$(ls -d /nix/store/*-spirv-headers-* 2>/dev/null | grep -v '\.drv$' | head -1 || true)

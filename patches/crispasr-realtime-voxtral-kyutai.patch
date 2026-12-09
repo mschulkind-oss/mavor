@@ -1,0 +1,176 @@
+diff --git a/examples/cli/crispasr_backend_kyutai_stt.cpp b/examples/cli/crispasr_backend_kyutai_stt.cpp
+index b316ee2..386b755 100755
+--- a/examples/cli/crispasr_backend_kyutai_stt.cpp
++++ b/examples/cli/crispasr_backend_kyutai_stt.cpp
+@@ -11,6 +11,63 @@
+ #include <string>
+ #include <vector>
+ 
++class KyutaiSttRealtimeSession final : public CrispasrRealtimeSession {
++public:
++    explicit KyutaiSttRealtimeSession(kyutai_stt_context* ctx)
++        : ctx_(ctx), stream_(kyutai_stt_stream_open(ctx, 500, 30000)) {}
++    ~KyutaiSttRealtimeSession() override {
++        if (stream_)
++            kyutai_stt_stream_close(stream_);
++    }
++
++    bool append(const float* samples, int n_samples, bool flush, callback on_text) override {
++        if (!stream_ || !ctx_)
++            return false;
++        kyutai_stt_set_input_sample_rate(ctx_, 16000);
++        int rc = 0;
++        if (samples && n_samples > 0) {
++            rc = kyutai_stt_stream_feed(stream_, samples, n_samples);
++            if (rc < 0) {
++                kyutai_stt_set_input_sample_rate(ctx_, 24000);
++                return false;
++            }
++        }
++        if (flush) {
++            int frc = kyutai_stt_stream_flush(stream_);
++            if (frc < 0) {
++                kyutai_stt_set_input_sample_rate(ctx_, 24000);
++                return false;
++            }
++            if (frc > 0)
++                rc = frc;
++        }
++        kyutai_stt_set_input_sample_rate(ctx_, 24000);
++
++        if (rc > 0 || flush) {
++            char buf[16384];
++            int len = kyutai_stt_stream_get_text(stream_, buf, sizeof(buf), nullptr, nullptr, nullptr);
++            if (len >= 0) {
++                text_.assign(buf, (size_t)len);
++                if (!text_.empty() || flush)
++                    on_text(text_, flush);
++            }
++        }
++        return true;
++    }
++
++    void reset() override {
++        if (stream_)
++            kyutai_stt_stream_close(stream_);
++        stream_ = kyutai_stt_stream_open(ctx_, 500, 30000);
++        text_.clear();
++    }
++
++private:
++    kyutai_stt_context* ctx_ = nullptr;
++    kyutai_stt_stream* stream_ = nullptr;
++    std::string text_;
++};
++
+ class KyutaiSttBackend : public CrispasrBackend {
+ public:
+     KyutaiSttBackend() = default;
+@@ -24,7 +81,7 @@ public:
+         // aligner needed).
+         // CAP_DIARIZE: framework post-step works on the segment list.
+         return CAP_AUTO_DOWNLOAD | CAP_TOKEN_CONFIDENCE | CAP_TEMPERATURE | CAP_BEAM_SEARCH | CAP_TIMESTAMPS_NATIVE |
+-               CAP_WORD_TIMESTAMPS | CAP_PUNCTUATION_TOGGLE | CAP_FLASH_ATTN | CAP_DIARIZE;
++               CAP_WORD_TIMESTAMPS | CAP_PUNCTUATION_TOGGLE | CAP_FLASH_ATTN | CAP_DIARIZE | CAP_STREAMING;
+     }
+ 
+     // Kyutai's Mimi codec operates at 24 kHz.
+@@ -240,6 +297,12 @@ public:
+         on_text(accumulated.c_str(), true);
+     }
+ 
++    std::unique_ptr<CrispasrRealtimeSession> create_realtime_session(const whisper_params&) override {
++        if (!ctx_)
++            return nullptr;
++        return std::make_unique<KyutaiSttRealtimeSession>(ctx_);
++    }
++
+     void shutdown() override {
+         if (ctx_) {
+             kyutai_stt_free(ctx_);
+diff --git a/examples/cli/crispasr_backend_voxtral4b.cpp b/examples/cli/crispasr_backend_voxtral4b.cpp
+index 10bd533..a458a5b 100755
+--- a/examples/cli/crispasr_backend_voxtral4b.cpp
++++ b/examples/cli/crispasr_backend_voxtral4b.cpp
+@@ -33,6 +33,59 @@
+ 
+ namespace {
+ 
++class Voxtral4bRealtimeSession final : public CrispasrRealtimeSession {
++public:
++    explicit Voxtral4bRealtimeSession(voxtral4b_context* ctx)
++        : ctx_(ctx), stream_(voxtral4b_stream_open(ctx, 0, 0)) {
++        if (stream_)
++            voxtral4b_stream_set_live_decode(stream_, 1);
++    }
++    ~Voxtral4bRealtimeSession() override {
++        if (stream_)
++            voxtral4b_stream_close(stream_);
++    }
++
++    bool append(const float* samples, int n_samples, bool flush, callback on_text) override {
++        if (!stream_)
++            return false;
++        if (samples && n_samples > 0) {
++            if (voxtral4b_stream_feed(stream_, samples, n_samples) < 0)
++                return false;
++        }
++        if (flush) {
++            if (voxtral4b_stream_flush(stream_) < 0)
++                return false;
++        }
++        bool changed = false;
++        char buf[4096];
++        while (voxtral4b_stream_get_text(stream_, buf, sizeof(buf), nullptr, nullptr, nullptr) > 0) {
++            text_ += buf;
++            changed = true;
++        }
++        if (changed || flush) {
++            size_t first = text_.find_first_not_of(" \t\n");
++            std::string clean = first == std::string::npos ? std::string{} : text_.substr(first);
++            if (!clean.empty() || flush)
++                on_text(clean, flush);
++        }
++        return true;
++    }
++
++    void reset() override {
++        if (stream_)
++            voxtral4b_stream_close(stream_);
++        stream_ = voxtral4b_stream_open(ctx_, 0, 0);
++        if (stream_)
++            voxtral4b_stream_set_live_decode(stream_, 1);
++        text_.clear();
++    }
++
++private:
++    voxtral4b_context* ctx_ = nullptr;
++    voxtral4b_stream* stream_ = nullptr;
++    std::string text_;
++};
++
+ class Voxtral4bBackend : public CrispasrBackend {
+ public:
+     Voxtral4bBackend() = default;
+@@ -49,7 +102,7 @@ public:
+         // and searching only the backend .cpp is how this cap briefly got
+         // removed in a7354b7d.
+         return CAP_TIMESTAMPS_CTC | CAP_AUTO_DOWNLOAD | CAP_TEMPERATURE | CAP_PUNCTUATION_TOGGLE | CAP_FLASH_ATTN |
+-               CAP_TOKEN_CONFIDENCE | CAP_BEAM_SEARCH | CAP_DIARIZE | CAP_PARALLEL_PROCESSORS;
++               CAP_TOKEN_CONFIDENCE | CAP_BEAM_SEARCH | CAP_DIARIZE | CAP_PARALLEL_PROCESSORS | CAP_STREAMING;
+     }
+ 
+     bool init(const whisper_params& p) override {
+@@ -428,6 +481,12 @@ public:
+         on_text(accumulated, true);
+     }
+ 
++    std::unique_ptr<CrispasrRealtimeSession> create_realtime_session(const whisper_params&) override {
++        if (!ctx_)
++            return nullptr;
++        return std::make_unique<Voxtral4bRealtimeSession>(ctx_);
++    }
++
+     void shutdown() override {
+         if (ctx_) {
+             voxtral4b_free(ctx_);
