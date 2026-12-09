@@ -146,6 +146,16 @@ install: build
     install -m 0755 bin/mavor "${HOME}/.local/bin/mavor"
     ./scripts/sherpa-libs.sh "${HOME}/.local/lib"
     echo "Installed mavor to ${HOME}/.local/bin/mavor (libraries in ${HOME}/.local/lib)"
+    installed_real="$(readlink -f "${HOME}/.local/bin/mavor")"
+    if resolved="$(command -v mavor 2>/dev/null)"; then
+        resolved_real="$(readlink -f "$resolved")"
+        if [ "$resolved_real" != "$installed_real" ]; then
+            echo "⚠️  Warning: 'mavor' on PATH resolves to ${resolved} (${resolved_real}), not ${HOME}/.local/bin/mavor." >&2
+            echo "   Remove the other install (e.g. 'brew uninstall mavor') or put ~/.local/bin earlier in PATH." >&2
+        fi
+    else
+        echo "⚠️  Warning: ~/.local/bin is not on PATH; add it or invoke ${HOME}/.local/bin/mavor directly." >&2
+    fi
 
 # Deploy binary and install/restart systemd user service.
 deploy: install

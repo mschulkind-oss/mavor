@@ -25,7 +25,7 @@ if [ "$#" -eq 0 ]; then
 fi
 
 if ! command -v patchelf >/dev/null 2>&1; then
-    echo "fix-rpath: patchelf is not on PATH (add it to the jail's install.nix)" >&2
+    echo "fix-rpath: patchelf is not on PATH — install it (e.g. 'pacman -S patchelf', 'apt install patchelf', 'dnf install patchelf')" >&2
     exit 1
 fi
 

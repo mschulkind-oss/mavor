@@ -958,6 +958,16 @@ func checkDaemon() (bool, string) {
 	if err != nil {
 		return false, fmt.Sprintf("daemon is not running at %s (run 'mavor daemon' or 'mavor service start')", cfg.Paths.Socket)
 	}
+	return daemonVerdict(resp)
+}
+
+func daemonVerdict(resp ipc.Response) (bool, string) {
+	if resp.State == "failed" {
+		if resp.Error != "" {
+			return false, fmt.Sprintf("daemon failed to initialize: %s (run 'mavor logs' for details)", resp.Error)
+		}
+		return false, "daemon is in failed state (run 'mavor logs' for details)"
+	}
 	return true, fmt.Sprintf("daemon is active (state: %s)", resp.State)
 }
 

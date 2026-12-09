@@ -424,3 +424,50 @@ func TestHUDUnavailableIndependentOfClipboard(t *testing.T) {
 		t.Fatalf("%v %s", ok, msg)
 	}
 }
+
+func TestDaemonVerdict(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    ipc.Response
+		wantOK  bool
+		wantMsg []string
+	}{
+		{
+			name:    "idle daemon passes",
+			resp:    ipc.Response{State: "idle"},
+			wantOK:  true,
+			wantMsg: []string{"daemon is active", "idle"},
+		},
+		{
+			name:    "initializing daemon passes",
+			resp:    ipc.Response{State: "initializing"},
+			wantOK:  true,
+			wantMsg: []string{"daemon is active", "initializing"},
+		},
+		{
+			name:    "failed daemon fails and surfaces startup error",
+			resp:    ipc.Response{State: "failed", Error: "crispasr not found in PATH"},
+			wantOK:  false,
+			wantMsg: []string{"failed", "crispasr not found in PATH", "mavor logs"},
+		},
+		{
+			name:    "failed daemon without error still fails with log hint",
+			resp:    ipc.Response{State: "failed"},
+			wantOK:  false,
+			wantMsg: []string{"failed", "mavor logs"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, msg := daemonVerdict(tc.resp)
+			if ok != tc.wantOK {
+				t.Errorf("daemonVerdict(%+v) ok = %v, want %v (msg %q)", tc.resp, ok, tc.wantOK, msg)
+			}
+			for _, want := range tc.wantMsg {
+				if !strings.Contains(msg, want) {
+					t.Errorf("daemonVerdict(%+v) msg = %q, want it to contain %q", tc.resp, msg, want)
+				}
+			}
+		})
+	}
+}
