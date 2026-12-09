@@ -183,9 +183,12 @@ deploy: install
     set -euo pipefail
     bin="${HOME}/.local/bin/mavor"
     "$bin" setup
-    if ! command -v crispasr >/dev/null 2>&1 && "$bin" doctor 2>&1 | grep -q "crispasr is not in \$PATH"; then
-        echo "⚙️  Configured model uses CrispASR and crispasr is not installed — building it now..."
-        just install-crispasr
+    if ! command -v crispasr >/dev/null 2>&1; then
+        doctor_out="$("$bin" doctor 2>&1 || true)"
+        if grep -qF 'crispasr is not in $PATH' <<<"$doctor_out"; then
+            echo "⚙️  Configured model uses CrispASR and crispasr is not installed — building it now..."
+            just install-crispasr
+        fi
     fi
     "$bin" service install --start
     # Wait briefly for the restarted daemon to bind its socket before doctor probes it.
