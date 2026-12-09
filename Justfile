@@ -101,8 +101,28 @@ test *args:
 test-race *args:
     go test -race ./... {{args}}
 
-# Tidy modules, ensure test model is present, and run doctor check.
-setup:
+# Verify host build prerequisites before compiling (fails fast with distro install hints).
+_check-build-deps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+        missing+=("cc (C compiler for cgo)")
+    fi
+    if ! command -v patchelf >/dev/null 2>&1; then
+        missing+=("patchelf")
+    fi
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "missing build dependencies: ${missing[*]}" >&2
+        echo "install them for your distro and re-run:" >&2
+        echo "  Arch:          sudo pacman -S --needed base-devel patchelf" >&2
+        echo "  Debian/Ubuntu: sudo apt install -y build-essential patchelf" >&2
+        echo "  Fedora:        sudo dnf install -y gcc patchelf" >&2
+        exit 1
+    fi
+
+# Tidy modules, check build prerequisites, ensure test model is present, and run doctor check.
+setup: _check-build-deps
     go mod tidy
     @just _ensure-model {{test_model}}
     @just doctor || true
@@ -121,7 +141,7 @@ doctor:
 # not `bin/mavor` — the binary alone will not start.
 #
 # Build mavor and the shared objects it needs into ./bin.
-build: (_ensure-model default_model)
+build: _check-build-deps (_ensure-model default_model)
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p bin
@@ -157,10 +177,27 @@ install: build
         echo "⚠️  Warning: ~/.local/bin is not on PATH; add it or invoke ${HOME}/.local/bin/mavor directly." >&2
     fi
 
-# Deploy binary and install/restart systemd user service.
+# Deploy binary, ensure configured models/runtime exist, restart service, and verify.
 deploy: install
-    @${HOME}/.local/bin/mavor service install --start || bin/mavor service install --start
-    @echo "Deployed mavor binary and restarted systemd user service."
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="${HOME}/.local/bin/mavor"
+    "$bin" setup
+    if ! command -v crispasr >/dev/null 2>&1 && "$bin" doctor 2>&1 | grep -q "crispasr is not in \$PATH"; then
+        echo "⚙️  Configured model uses CrispASR and crispasr is not installed — building it now..."
+        just install-crispasr
+    fi
+    "$bin" service install --start
+    # Wait briefly for the restarted daemon to bind its socket before doctor probes it.
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if "$bin" status >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.2
+    done
+    echo "Deployed mavor binary and restarted systemd user service."
+    echo ""
+    "$bin" doctor
 
 # Run the daemon against the user's actual Wayland session, with verbose logging.
 dev:
