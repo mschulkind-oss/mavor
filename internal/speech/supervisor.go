@@ -48,6 +48,10 @@ type SupervisorConfig struct {
 	// Threads is the number of CPU threads (-t).
 	Threads int
 
+	// WSPort is the base WebSocket port for streaming servers (e.g. CrispASR
+	// passes --ws-port <p> and serves /v1/realtime on <p>+1).
+	WSPort int
+
 	// NoGPU forces CPU execution (-ng). whisper-server has no layer-offload
 	// flag; it uses whatever GPU backend its build loaded unless told not to.
 	NoGPU bool

@@ -27,7 +27,7 @@ type FinalCapabilities struct {
 func (m KnownModel) FinalCapabilities() FinalCapabilities {
 	return FinalCapabilities{
 		NativeStreaming:     m.Streaming,
-		StreamingFinal:      m.Engine == "sherpa" && m.Streaming,
+		StreamingFinal:      (m.Engine == "sherpa" || m.Engine == "crisp") && m.Streaming,
 		IncrementalSegments: m.Name == "parakeet-tdt-0.6b-v2" && m.Engine == "sherpa" && !m.Streaming,
 	}
 }

@@ -85,9 +85,12 @@ func VerifyReadiness(ctx context.Context, t Transcriber) (err error) {
 	// CPU recovery, even when that separate policy was explicitly enabled.
 	t = Unwrap(t)
 	var decodeErr error
-	if s, ok := t.(*ServerTranscriber); ok {
+	switch s := t.(type) {
+	case *ServerTranscriber:
 		_, decodeErr = s.transcribeOnce(ctx, path)
-	} else {
+	case *CrispStreamTranscriber:
+		_, decodeErr = s.transcribeOnce(ctx, path)
+	default:
 		_, decodeErr = t.Transcribe(ctx, path)
 	}
 	if decodeErr != nil {

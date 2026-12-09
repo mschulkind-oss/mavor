@@ -507,6 +507,7 @@ var Catalog = []KnownModel{
 		Filename:     "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf",
 		Format:       "raw",
 		DownloadSize: 440576928,
+		Streaming:    true,
 		Languages:    "multi (35)",
 		Speed:        "fast",
 		Vocabulary:   "none — CrispASR nemotron does not take a vocabulary prompt",

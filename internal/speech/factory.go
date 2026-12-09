@@ -282,15 +282,28 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 			st := NewServerTranscriber("")
 			st.Model = cfg.Model
 			st.Logger = logger
+			spec, known := models.Lookup(cfg.Model)
+			streaming := known && spec.Streaming
+			var wsPort int
+			if streaming {
+				wsPort = pickFreePortPair()
+			}
 			st.Supervisor = NewSupervisor(SupervisorConfig{
 				ModelPath:        res.ModelPath,
 				Threads:          cfg.Advanced.Threads,
+				WSPort:           wsPort,
 				NoGPU:            cfg.GPUOff(),
 				AllowCPUFallback: cfg.Advanced.CPUFallback,
 				HealthPath:       "/health",
 				CommandFunc:      CrispServerCommand,
 				Logger:           logger,
 			})
+			if streaming {
+				return WrapChunking(&CrispStreamTranscriber{
+					ServerTranscriber: st,
+					wsPort:            wsPort,
+				}, cfg.Advanced.Chunking, logger), nil
+			}
 			return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
 		}
 	}

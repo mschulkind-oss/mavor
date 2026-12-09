@@ -99,8 +99,14 @@ func (s *ServerTranscriber) GPUResidency() (Residency, GPUMemory) {
 // utterance and keeps no pid, and a remote server's model lives on the other
 // machine. nil means "nothing to report", not "ask later".
 func ResidencyProbe(t Transcriber) func() (Residency, GPUMemory) {
-	st, ok := Unwrap(t).(*ServerTranscriber)
-	if !ok || st.Supervisor == nil {
+	var st *ServerTranscriber
+	switch v := Unwrap(t).(type) {
+	case *ServerTranscriber:
+		st = v
+	case *CrispStreamTranscriber:
+		st = v.ServerTranscriber
+	}
+	if st == nil || st.Supervisor == nil {
 		return nil
 	}
 	return st.GPUResidency

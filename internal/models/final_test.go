@@ -9,7 +9,7 @@ import (
 func TestFinalCapabilitiesCatalog(t *testing.T) {
 	for _, m := range Catalog {
 		c, ok := FinalCapabilitiesFor(m.Name)
-		want := FinalCapabilities{NativeStreaming: m.Streaming, StreamingFinal: m.Engine == "sherpa" && m.Streaming, IncrementalSegments: m.Name == "parakeet-tdt-0.6b-v2" && m.Engine == "sherpa" && !m.Streaming}
+		want := FinalCapabilities{NativeStreaming: m.Streaming, StreamingFinal: (m.Engine == "sherpa" || m.Engine == "crisp") && m.Streaming, IncrementalSegments: m.Name == "parakeet-tdt-0.6b-v2" && m.Engine == "sherpa" && !m.Streaming}
 		if !ok || c != want || m.FinalCapabilities() != want {
 			t.Errorf("%s: got %+v, want %+v", m.Name, c, want)
 		}
