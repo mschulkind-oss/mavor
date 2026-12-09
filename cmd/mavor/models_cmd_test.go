@@ -204,6 +204,7 @@ func TestEveryCatalogNameBeginsWithItsFamily(t *testing.T) {
 		"Granite":    {"granite-"},
 		"Voxtral":    {"voxtral-"},
 		"Gemma":      {"gemma-"},
+		"Kyutai":     {"kyutai-"},
 	}
 
 	for _, m := range models.Catalog {

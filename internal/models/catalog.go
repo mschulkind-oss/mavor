@@ -498,6 +498,44 @@ var Catalog = []KnownModel{
 		Vocabulary:   "none — Cohere Transcribe 2 does not take a vocabulary prompt",
 	},
 
+	// ---- Streaming-family GGUF models (CrispASR) ---------------------------
+	{
+		Name:   "nemotron-3.5-asr-streaming",
+		Engine: "crisp", Family: "Nemotron",
+		Description:  "NVIDIA Nemotron 3.5 ASR Streaming 0.6B (Q4_K GGUF) — cache-aware FastConformer-RNNT via CrispASR",
+		URL:          "https://huggingface.co/cstr/nemotron-3.5-asr-streaming-GGUF/resolve/main/nemotron-3.5-asr-streaming-0.6b-q4_k.gguf",
+		Filename:     "nemotron-3.5-asr-streaming-0.6b-q4_k.gguf",
+		Format:       "raw",
+		DownloadSize: 440576928,
+		Languages:    "multi (35)",
+		Speed:        "fast",
+		Vocabulary:   "none — CrispASR nemotron does not take a vocabulary prompt",
+	},
+	{
+		Name:   "kyutai-stt-1b",
+		Engine: "crisp", Family: "Kyutai",
+		Description:  "Kyutai STT 1B (Q4_K GGUF) — Mimi-codec streaming Transformer via CrispASR",
+		URL:          "https://huggingface.co/cstr/kyutai-stt-1b-GGUF/resolve/main/kyutai-stt-1b-q4_k.gguf",
+		Filename:     "kyutai-stt-1b-q4_k.gguf",
+		Format:       "raw",
+		DownloadSize: 666565184,
+		Languages:    "en, fr",
+		Speed:        "fast",
+		Vocabulary:   "none — Kyutai STT does not take a vocabulary prompt",
+	},
+	{
+		Name:   "voxtral-mini-4b-realtime-crisp",
+		Engine: "crisp", Family: "Voxtral",
+		Description:  "Mistral Voxtral Mini 4B Realtime (Q4_K GGUF) — causal streaming audio encoder via CrispASR",
+		URL:          "https://huggingface.co/cstr/voxtral-mini-4b-realtime-GGUF/resolve/main/voxtral-mini-4b-realtime-q4_k.gguf",
+		Filename:     "voxtral-mini-4b-realtime-q4_k.gguf",
+		Format:       "raw",
+		DownloadSize: 2524137216,
+		Languages:    "multi (13)",
+		Speed:        "moderate",
+		Vocabulary:   "none — Voxtral Realtime does not take a vocabulary prompt",
+	},
+
 	// ---- Useful Sensors Moonshine (sherpa-onnx) ----------------------------
 	{
 		Name:   "moonshine-tiny",
