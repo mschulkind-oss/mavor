@@ -274,10 +274,27 @@ bench-gpu-build version="v1.9.2":
     echo "built {{bench_gpu_bin}}/whisper-cli"
     echo "verify it sees your GPU with: LD_LIBRARY_PATH={{bench_gpu_bin}} {{bench_gpu_bin}}/whisper-cli"
 
+# Build and install Vulkan-enabled CrispASR to ~/.local/bin/crispasr (for Cohere Transcribe 2).
+install-crispasr version="v0.8.57": (crisp-gpu-build version)
+
 # Build the Vulkan-enabled CrispASR binary (for Cohere Transcribe 2 and other GGUF models).
 crisp-gpu-build version="v0.8.57":
     #!/usr/bin/env bash
     set -euo pipefail
+    missing_tools=()
+    for cmd in git cmake ninja glslc; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            missing_tools+=("$cmd")
+        fi
+    done
+    if [ "${#missing_tools[@]}" -gt 0 ]; then
+        echo "missing build tools for CrispASR (Vulkan): ${missing_tools[*]}" >&2
+        echo "install prerequisites for your distro and re-run:" >&2
+        echo "  Arch:          sudo pacman -S --needed git cmake ninja shaderc vulkan-headers spirv-headers vulkan-icd-loader" >&2
+        echo "  Debian/Ubuntu: sudo apt install -y git cmake ninja-build build-essential glslc libvulkan-dev" >&2
+        echo "  Fedora:        sudo dnf install -y git cmake ninja-build gcc-c++ glslc vulkan-headers vulkan-loader-devel spirv-headers-devel" >&2
+        exit 1
+    fi
     src="{{bench_gpu_dir}}/CrispASR"
     mkdir -p "{{bench_gpu_dir}}"
     if [ ! -d "$src/.git" ]; then

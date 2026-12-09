@@ -16,6 +16,8 @@ Description=mavor voice dictation daemon
 Documentation=https://github.com/mschulkind-oss/mavor
 PartOf=graphical-session.target
 After=pipewire.service wireplumber.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -24,6 +26,9 @@ ExecStart=%s daemon
 # its own binary has been replaced, and this line starts the new one.
 Restart=on-failure
 RestartSec=2s
+# Permanent config/prerequisite errors exit 78 (EX_CONFIG); restarting every 2s
+# cannot fix a missing binary, missing model, or broken config.
+RestartPreventExitStatus=78
 Environment=PULSE_LATENCY_MSEC=30
 PassEnvironment=WAYLAND_DISPLAY XDG_CURRENT_DESKTOP DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS
 

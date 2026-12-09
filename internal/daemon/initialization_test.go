@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -354,3 +355,45 @@ type closingInitializationHUD struct {
 }
 
 func (h *closingInitializationHUD) Close() error { h.closes++; return nil }
+
+func TestIsPermanentStartupError(t *testing.T) {
+	if !IsPermanentStartupError(ErrPermanentStartup) {
+		t.Fatal("ErrPermanentStartup should be permanent")
+	}
+	if !IsPermanentStartupError(fmt.Errorf("start child: %w", &exec.Error{Name: "crispasr", Err: exec.ErrNotFound})) {
+		t.Fatal("exec.ErrNotFound should be permanent")
+	}
+	if !IsPermanentStartupError(fmt.Errorf("missing model: %w", os.ErrNotExist)) {
+		t.Fatal("os.ErrNotExist should be permanent")
+	}
+	if IsPermanentStartupError(errors.New("temporary socket busy")) {
+		t.Fatal("generic error should not be permanent")
+	}
+}
+
+func TestFormatStartupErrorExecNotFound(t *testing.T) {
+	err := fmt.Errorf("speech: supervisor: start child server crispasr: %w", &exec.Error{Name: "crispasr", Err: exec.ErrNotFound})
+	got := formatStartupError(err)
+	want := "crispasr not found in PATH — install it or run 'mavor doctor'"
+	if got != want {
+		t.Fatalf("formatStartupError() = %q, want %q", got, want)
+	}
+	if got := formatStartupError(errors.New("plain error")); got != "plain error" {
+		t.Fatalf("formatStartupError(plain) = %q, want %q", got, "plain error")
+	}
+}
+
+func TestStartupErrorDurationDefaultsAndOverrides(t *testing.T) {
+	dDefault := New(Config{})
+	if dDefault.startupErrorDuration != 8*time.Second {
+		t.Fatalf("default startupErrorDuration = %v, want 8s", dDefault.startupErrorDuration)
+	}
+	dFromErrDur := New(Config{ErrorDuration: 42 * time.Millisecond})
+	if dFromErrDur.startupErrorDuration != 42*time.Millisecond {
+		t.Fatalf("startupErrorDuration from ErrorDuration = %v, want 42ms", dFromErrDur.startupErrorDuration)
+	}
+	dExplicit := New(Config{ErrorDuration: 42 * time.Millisecond, StartupErrorDuration: 3 * time.Second})
+	if dExplicit.startupErrorDuration != 3*time.Second {
+		t.Fatalf("explicit startupErrorDuration = %v, want 3s", dExplicit.startupErrorDuration)
+	}
+}

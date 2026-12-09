@@ -450,7 +450,14 @@ func installSystemPackages(distro string, missing []string) error {
 			if _, err := exec.LookPath("whisper-cli"); err != nil {
 				buildWhisperCpp()
 			}
-			break
+		} else if m == "crispasr" {
+			if _, err := exec.LookPath("crispasr"); err != nil {
+				fmt.Println("\n📦 crispasr is not packaged by system package managers.")
+				fmt.Println("   Install it to ~/.local/bin/crispasr with Vulkan GPU support by running:")
+				fmt.Println("     just install-crispasr")
+				fmt.Println("   Or download a prebuilt release from:")
+				fmt.Println("     https://github.com/CrispStrobe/CrispASR/releases")
+			}
 		}
 	}
 	return nil
@@ -711,7 +718,7 @@ func checkRuntime() (bool, string) {
 			}
 		} else if sel.Runtime == models.RuntimeCrisp {
 			if _, err := exec.LookPath("crispasr"); err != nil {
-				return false, msg + " — crispasr is not in $PATH (fix: build/install CrispASR, or set advanced.server)"
+				return false, msg + " — crispasr is not in $PATH (fix: run 'just install-crispasr' or install from CrispASR releases, or set advanced.server)"
 			}
 		} else if _, err := exec.LookPath("whisper-server"); err != nil {
 			return false, msg + " — whisper-server is not in $PATH (fix: install whisper.cpp, or set advanced.placement = \"subprocess\")"

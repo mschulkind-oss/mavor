@@ -121,7 +121,7 @@ func runDaemon(verbose bool, logFile string) error {
 	// stop` and a restart.
 	cfgFile, err := config.LoadFile("")
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", daemon.ErrPermanentStartup, err)
 	}
 	cfg := cfgFile.Config
 	// The flag wins over the config key: -v is what you reach for to debug

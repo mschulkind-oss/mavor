@@ -82,3 +82,15 @@ func TestServiceGNOMEEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceUnitPreventsCrashLoopOnConfigExit(t *testing.T) {
+	for _, want := range []string{
+		"RestartPreventExitStatus=78",
+		"StartLimitIntervalSec=60s",
+		"StartLimitBurst=5",
+	} {
+		if !strings.Contains(systemdUnitTemplate, want) {
+			t.Errorf("systemdUnitTemplate missing %q", want)
+		}
+	}
+}

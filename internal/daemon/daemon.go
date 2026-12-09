@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -60,29 +61,30 @@ type Daemon struct {
 	// runCtx is the daemon's lifetime context, captured in Run so IPC control
 	// requests can drive capture and transcription. Set before the server
 	// accepts its first request.
-	runCtx              context.Context
-	socket              string
-	machine             *state.Machine
-	recorder            audio.Recorder
-	transcriber         speech.Transcriber
-	output              output.Dispatcher
-	overlay             overlay.Overlay
-	ducker              audio.Ducker
-	logger              *slog.Logger
-	errorDuration       time.Duration
-	previewEnabled      bool
-	previewMode         speech.PreviewMode
-	companion           speech.StreamTranscriber
-	history             TranscriptRecorder
-	silenceFilter       bool
-	silenceThreshold    time.Duration
-	minPhraseDuration   time.Duration
-	binaryPath          string
-	upgradeInterval     time.Duration
-	failedRecordingsDir string
-	procRoot            string
-	sysRoot             string
-	perfInterval        time.Duration
+	runCtx               context.Context
+	socket               string
+	machine              *state.Machine
+	recorder             audio.Recorder
+	transcriber          speech.Transcriber
+	output               output.Dispatcher
+	overlay              overlay.Overlay
+	ducker               audio.Ducker
+	logger               *slog.Logger
+	errorDuration        time.Duration
+	startupErrorDuration time.Duration
+	previewEnabled       bool
+	previewMode          speech.PreviewMode
+	companion            speech.StreamTranscriber
+	history              TranscriptRecorder
+	silenceFilter        bool
+	silenceThreshold     time.Duration
+	minPhraseDuration    time.Duration
+	binaryPath           string
+	upgradeInterval      time.Duration
+	failedRecordingsDir  string
+	procRoot             string
+	sysRoot              string
+	perfInterval         time.Duration
 
 	// perf reads the machine's own counters for the verbose log: host load,
 	// memory, and the card's utilization and memory, written around each
@@ -179,6 +181,11 @@ type Config struct {
 	Logger        *slog.Logger
 	ErrorDuration time.Duration
 
+	// StartupErrorDuration is how long a fatal initialization error stays on
+	// the HUD before the daemon exits. Defaults to ErrorDuration when set
+	// (keeping tests fast), or 8s otherwise so a human can read the message.
+	StartupErrorDuration time.Duration
+
 	// PreviewEnabled shows provisional partial text in the overlay. Only a
 	// finalized, completely covered companion may substitute for a qualified
 	// GPU-enabled server request failure; partials never emit.
@@ -242,6 +249,14 @@ func New(c Config) *Daemon {
 	if errDur == 0 {
 		errDur = 1500 * time.Millisecond
 	}
+	startupErrDur := c.StartupErrorDuration
+	if startupErrDur == 0 {
+		if c.ErrorDuration > 0 {
+			startupErrDur = c.ErrorDuration
+		} else {
+			startupErrDur = 8 * time.Second
+		}
+	}
 	ducker := c.Ducker
 	if ducker == nil {
 		ducker = &audio.NoopDucker{}
@@ -270,33 +285,34 @@ func New(c Config) *Daemon {
 		perfEvery = perfInterval
 	}
 	return &Daemon{
-		initialize:          c.Initialize,
-		socket:              c.Socket,
-		finalMode:           c.FinalMode,
-		machine:             state.New(),
-		decodeQueue:         make(chan *dictationCycle, state.MaxPending),
-		dispatcher:          newDispatcher(),
-		recorder:            c.Recorder,
-		transcriber:         c.Transcriber,
-		output:              c.Output,
-		overlay:             c.Overlay,
-		ducker:              ducker,
-		logger:              c.Logger,
-		errorDuration:       errDur,
-		previewEnabled:      c.PreviewEnabled,
-		previewMode:         c.PreviewMode,
-		companion:           c.PreviewCompanion,
-		history:             c.History,
-		silenceFilter:       c.SilenceFilter,
-		silenceThreshold:    silenceThresh,
-		minPhraseDuration:   minPhrase,
-		binaryPath:          c.BinaryPath,
-		upgradeInterval:     upgradeInterval,
-		failedRecordingsDir: c.FailedRecordingsDir,
-		procRoot:            procRoot,
-		sysRoot:             sysRoot,
-		perfInterval:        perfEvery,
-		residencyKick:       make(chan struct{}, 1),
+		initialize:           c.Initialize,
+		socket:               c.Socket,
+		finalMode:            c.FinalMode,
+		machine:              state.New(),
+		decodeQueue:          make(chan *dictationCycle, state.MaxPending),
+		dispatcher:           newDispatcher(),
+		recorder:             c.Recorder,
+		transcriber:          c.Transcriber,
+		output:               c.Output,
+		overlay:              c.Overlay,
+		ducker:               ducker,
+		logger:               c.Logger,
+		errorDuration:        errDur,
+		startupErrorDuration: startupErrDur,
+		previewEnabled:       c.PreviewEnabled,
+		previewMode:          c.PreviewMode,
+		companion:            c.PreviewCompanion,
+		history:              c.History,
+		silenceFilter:        c.SilenceFilter,
+		silenceThreshold:     silenceThresh,
+		minPhraseDuration:    minPhrase,
+		binaryPath:           c.BinaryPath,
+		upgradeInterval:      upgradeInterval,
+		failedRecordingsDir:  c.FailedRecordingsDir,
+		procRoot:             procRoot,
+		sysRoot:              sysRoot,
+		perfInterval:         perfEvery,
+		residencyKick:        make(chan struct{}, 1),
 	}
 }
 
@@ -395,10 +411,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.provenanceMu.Unlock()
 			if ctx.Err() == nil {
 				d.machine.Apply(state.EventInitializeFailed)
-				d.showError(e.Error())
+				d.showError(formatStartupError(e))
 				d.controlMu.Unlock()
 				d.syncHUD(ctx)
-				timer := time.NewTimer(d.errorDuration)
+				timer := time.NewTimer(d.startupErrorDuration)
 				select {
 				case <-timer.C:
 				case <-ctx.Done():
@@ -672,6 +688,27 @@ func hasDiagnosticRow(pills []overlay.Visual) bool {
 func (d *Daemon) showError(text string) {
 	d.logger.Error("pipeline error", "err", text)
 	d.showAndSetText(overlay.Error, text)
+}
+
+// ErrPermanentStartup marks startup errors that restarting cannot fix (bad
+// config, missing binary, missing model). The CLI maps these to EX_CONFIG (78)
+// so systemd's RestartPreventExitStatus=78 stops crash-looping.
+var ErrPermanentStartup = errors.New("permanent startup failure")
+
+// IsPermanentStartupError reports whether err is a configuration or missing
+// prerequisite error that will fail identically on every restart.
+func IsPermanentStartupError(err error) bool {
+	return errors.Is(err, ErrPermanentStartup) ||
+		errors.Is(err, exec.ErrNotFound) ||
+		errors.Is(err, os.ErrNotExist)
+}
+
+func formatStartupError(err error) string {
+	var execErr *exec.Error
+	if errors.As(err, &execErr) && errors.Is(err, exec.ErrNotFound) {
+		return fmt.Sprintf("%s not found in PATH — install it or run 'mavor doctor'", execErr.Name)
+	}
+	return err.Error()
 }
 
 // startRecording opens the recording slot. It runs under controlMu: capture is

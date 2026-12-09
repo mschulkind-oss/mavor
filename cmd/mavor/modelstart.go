@@ -67,7 +67,7 @@ func initializeModels(ctx context.Context, cfg config.Config, logger *slog.Logge
 			_ = c.Close()
 		}
 		preview.Close()
-		if failure := errors.Join(main.err, e); failure != nil {
+		if failure := joinStartupErrors(main.err, e); failure != nil {
 			return daemon.Initialized{}, failure
 		}
 		return daemon.Initialized{}, ctx.Err()
@@ -84,4 +84,16 @@ func initializeModels(ctx context.Context, cfg config.Config, logger *slog.Logge
 		// GPU-resident process of its own.
 		Residency: speech.ResidencyProbe(main.t),
 	}, nil
+}
+
+// joinStartupErrors combines the main and preview initialization errors while
+// dropping a sibling's context.Canceled caused by our own cancel() when the
+// other side failed first.
+func joinStartupErrors(mainErr, previewErr error) error {
+	if mainErr != nil && errors.Is(previewErr, context.Canceled) {
+		previewErr = nil
+	} else if previewErr != nil && errors.Is(mainErr, context.Canceled) {
+		mainErr = nil
+	}
+	return errors.Join(mainErr, previewErr)
 }

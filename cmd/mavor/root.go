@@ -86,13 +86,28 @@ func newVersionCmd() *cobra.Command {
 // is the closest thing sysexits.h has to "nothing is wrong, try again".
 const exitUpgraded = 75
 
+// exitConfig is EX_CONFIG from <sysexits.h>. Permanent startup failures (bad
+// config, missing binary, missing model) exit with this code so systemd's
+// RestartPreventExitStatus=78 does not crash-loop every 2 seconds.
+const exitConfig = 78
+
+func exitCodeForError(err error) int {
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, daemon.ErrBinaryReplaced) {
+		return exitUpgraded
+	}
+	if daemon.IsPermanentStartupError(err) {
+		return exitConfig
+	}
+	return 1
+}
+
 func exit(err error) {
 	if err == nil {
 		return
 	}
 	fmt.Fprintln(os.Stderr, err)
-	if errors.Is(err, daemon.ErrBinaryReplaced) {
-		os.Exit(exitUpgraded)
-	}
-	os.Exit(1)
+	os.Exit(exitCodeForError(err))
 }
