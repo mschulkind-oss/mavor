@@ -22,12 +22,14 @@ type CrispStreamTranscriber struct {
 	wsPort int
 	wsURL  string // optional explicit URL override (primarily for tests)
 
-	mu        sync.Mutex
-	conn      *websocket.Conn
-	readDone  chan struct{}
-	partial   string
-	completed chan string
-	readErr   error
+	mu             sync.Mutex
+	conn           *websocket.Conn
+	readDone       chan struct{}
+	committed      []string
+	currentPartial string
+	completedCount int
+	completedCh    chan struct{}
+	readErr        error
 }
 
 var (
@@ -90,21 +92,36 @@ func (c *CrispStreamTranscriber) StartStream(ctx context.Context) error {
 	}
 
 	readDone := make(chan struct{})
-	completed := make(chan string, 1)
+	completedCh := make(chan struct{}, 1)
 
 	c.mu.Lock()
 	c.conn = conn
 	c.readDone = readDone
-	c.partial = ""
-	c.completed = completed
+	c.committed = nil
+	c.currentPartial = ""
+	c.completedCount = 0
+	c.completedCh = completedCh
 	c.readErr = nil
 	c.mu.Unlock()
 
-	go c.readLoop(conn, readDone, completed)
+	go c.readLoop(conn, readDone, completedCh)
 	return nil
 }
 
-func (c *CrispStreamTranscriber) readLoop(conn *websocket.Conn, readDone chan struct{}, completed chan string) {
+func joinTranscript(committed []string, current string) string {
+	parts := make([]string, 0, len(committed)+1)
+	for _, p := range committed {
+		if t := strings.TrimSpace(p); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if t := strings.TrimSpace(current); t != "" {
+		parts = append(parts, t)
+	}
+	return strings.Join(parts, " ")
+}
+
+func (c *CrispStreamTranscriber) readLoop(conn *websocket.Conn, readDone chan struct{}, completedCh chan struct{}) {
 	defer close(readDone)
 
 	for {
@@ -127,17 +144,21 @@ func (c *CrispStreamTranscriber) readLoop(conn *websocket.Conn, readDone chan st
 		case "conversation.item.input_audio_transcription.delta":
 			c.mu.Lock()
 			if c.conn == conn {
-				c.partial += evt.Delta
+				c.currentPartial += evt.Delta
 			}
 			c.mu.Unlock()
 		case "conversation.item.input_audio_transcription.completed":
 			c.mu.Lock()
-			if c.conn == conn && evt.Transcript != "" {
-				c.partial = evt.Transcript
+			if c.conn == conn {
+				if t := strings.TrimSpace(evt.Transcript); t != "" {
+					c.committed = append(c.committed, t)
+				}
+				c.currentPartial = ""
+				c.completedCount++
 			}
 			c.mu.Unlock()
 			select {
-			case completed <- evt.Transcript:
+			case completedCh <- struct{}{}:
 			default:
 			}
 		case "error":
@@ -150,6 +171,10 @@ func (c *CrispStreamTranscriber) readLoop(conn *websocket.Conn, readDone chan st
 				c.readErr = errors.New(msg)
 			}
 			c.mu.Unlock()
+			select {
+			case completedCh <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -187,9 +212,9 @@ func (c *CrispStreamTranscriber) FeedChunk(ctx context.Context, chunk []byte) (s
 	}
 
 	c.mu.Lock()
-	partial := c.partial
+	partial := joinTranscript(c.committed, c.currentPartial)
 	c.mu.Unlock()
-	return strings.TrimSpace(partial), nil
+	return partial, nil
 }
 
 // StopStream commits the audio buffer, waits for the completed transcript
@@ -198,7 +223,8 @@ func (c *CrispStreamTranscriber) StopStream(ctx context.Context) (string, error)
 	c.mu.Lock()
 	conn := c.conn
 	readDone := c.readDone
-	completed := c.completed
+	completedCh := c.completedCh
+	beforeCommit := c.completedCount
 	c.mu.Unlock()
 
 	if conn == nil {
@@ -214,7 +240,10 @@ func (c *CrispStreamTranscriber) StopStream(ctx context.Context) (string, error)
 		if c.conn == conn {
 			c.conn = nil
 			c.readDone = nil
-			c.completed = nil
+			c.completedCh = nil
+			c.committed = nil
+			c.currentPartial = ""
+			c.completedCount = 0
 		}
 		c.mu.Unlock()
 	}()
@@ -224,24 +253,41 @@ func (c *CrispStreamTranscriber) StopStream(ctx context.Context) (string, error)
 		return "", fmt.Errorf("crisp realtime commit: %w", err)
 	}
 
-	select {
-	case transcript := <-completed:
-		return strings.TrimSpace(transcript), nil
-	case <-readDone:
+	for {
 		c.mu.Lock()
-		partial := c.partial
+		done := c.completedCount > beforeCommit
+		transcript := joinTranscript(c.committed, c.currentPartial)
 		readErr := c.readErr
 		c.mu.Unlock()
-		if partial != "" {
-			return strings.TrimSpace(partial), nil
+
+		if done {
+			return transcript, nil
 		}
 		if readErr != nil {
-			return "", fmt.Errorf("crisp realtime stream closed: %w", readErr)
+			if transcript != "" {
+				return transcript, nil
+			}
+			return "", fmt.Errorf("crisp realtime stream error: %w", readErr)
 		}
-		return "", nil
-	case <-ctx.Done():
-		_ = conn.CloseNow()
-		return "", ctx.Err()
+
+		select {
+		case <-completedCh:
+		case <-readDone:
+			c.mu.Lock()
+			transcript := joinTranscript(c.committed, c.currentPartial)
+			readErr := c.readErr
+			c.mu.Unlock()
+			if transcript != "" {
+				return transcript, nil
+			}
+			if readErr != nil {
+				return "", fmt.Errorf("crisp realtime stream closed: %w", readErr)
+			}
+			return "", nil
+		case <-ctx.Done():
+			_ = conn.CloseNow()
+			return "", ctx.Err()
+		}
 	}
 }
 
@@ -253,7 +299,10 @@ func (c *CrispStreamTranscriber) AbortStream(ctx context.Context) error {
 	readDone := c.readDone
 	c.conn = nil
 	c.readDone = nil
-	c.completed = nil
+	c.completedCh = nil
+	c.committed = nil
+	c.currentPartial = ""
+	c.completedCount = 0
 	c.mu.Unlock()
 
 	if conn == nil {

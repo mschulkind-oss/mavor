@@ -264,3 +264,204 @@ func TestCrispStreamTranscriberChunkingAndFinalSession(t *testing.T) {
 		t.Fatalf("FinalSession text = %q, want %q", res.Text, "streamed ok")
 	}
 }
+
+func TestCrispStreamTranscriberMultiTurnAutoCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+
+		ctx := r.Context()
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created","partial_transcription":true}`))
+
+		appendCount := 0
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Errorf("invalid client json: %v", err)
+				return
+			}
+			switch msg.Type {
+			case "input_audio_buffer.append":
+				appendCount++
+				switch appendCount {
+				case 1:
+					evt, _ := json.Marshal(crispRealtimeEvent{
+						Type:  "conversation.item.input_audio_transcription.delta",
+						Delta: "first turn",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, evt)
+					completedEvt, _ := json.Marshal(crispRealtimeEvent{
+						Type:       "conversation.item.input_audio_transcription.completed",
+						Transcript: "first turn",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, completedEvt)
+				case 2:
+					evt, _ := json.Marshal(crispRealtimeEvent{
+						Type:  "conversation.item.input_audio_transcription.delta",
+						Delta: "second turn",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, evt)
+				}
+			case "input_audio_buffer.commit":
+				evt, _ := json.Marshal(crispRealtimeEvent{
+					Type:       "conversation.item.input_audio_transcription.completed",
+					Transcript: "second turn",
+				})
+				_ = conn.Write(ctx, websocket.MessageText, evt)
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	tr := &CrispStreamTranscriber{
+		ServerTranscriber: NewServerTranscriber(srv.URL),
+		wsURL:             "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := tr.StartStream(ctx); err != nil {
+		t.Fatalf("StartStream: %v", err)
+	}
+
+	if _, err := tr.FeedChunk(ctx, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatalf("FeedChunk 1: %v", err)
+	}
+	if _, err := tr.FeedChunk(ctx, []byte{5, 6, 7, 8}); err != nil {
+		t.Fatalf("FeedChunk 2: %v", err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	var gotPartial string
+	for time.Now().Before(deadline) {
+		p, err := tr.FeedChunk(ctx, nil)
+		if err != nil {
+			t.Fatalf("FeedChunk poll: %v", err)
+		}
+		gotPartial = p
+		if p == "first turn second turn" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotPartial != "first turn second turn" {
+		t.Fatalf("live preview = %q, want %q", gotPartial, "first turn second turn")
+	}
+
+	finalText, err := tr.StopStream(ctx)
+	if err != nil {
+		t.Fatalf("StopStream: %v", err)
+	}
+	if finalText != "first turn second turn" {
+		t.Fatalf("StopStream = %q, want %q", finalText, "first turn second turn")
+	}
+}
+
+func TestCrispStreamTranscriberMultipleAutoCommitsAndEmptyFinalCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+
+		ctx := r.Context()
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created","partial_transcription":true}`))
+
+		appendCount := 0
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Errorf("invalid client json: %v", err)
+				return
+			}
+			switch msg.Type {
+			case "input_audio_buffer.append":
+				appendCount++
+				switch appendCount {
+				case 1:
+					evt, _ := json.Marshal(crispRealtimeEvent{
+						Type:       "conversation.item.input_audio_transcription.completed",
+						Transcript: "part one",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, evt)
+				case 2:
+					evt, _ := json.Marshal(crispRealtimeEvent{
+						Type:       "conversation.item.input_audio_transcription.completed",
+						Transcript: "part two",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, evt)
+				}
+			case "input_audio_buffer.commit":
+				evt, _ := json.Marshal(crispRealtimeEvent{
+					Type:       "conversation.item.input_audio_transcription.completed",
+					Transcript: "",
+				})
+				_ = conn.Write(ctx, websocket.MessageText, evt)
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	tr := &CrispStreamTranscriber{
+		ServerTranscriber: NewServerTranscriber(srv.URL),
+		wsURL:             "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := tr.StartStream(ctx); err != nil {
+		t.Fatalf("StartStream: %v", err)
+	}
+
+	if _, err := tr.FeedChunk(ctx, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatalf("FeedChunk 1: %v", err)
+	}
+	if _, err := tr.FeedChunk(ctx, []byte{5, 6, 7, 8}); err != nil {
+		t.Fatalf("FeedChunk 2: %v", err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	var gotPartial string
+	for time.Now().Before(deadline) {
+		p, err := tr.FeedChunk(ctx, nil)
+		if err != nil {
+			t.Fatalf("FeedChunk poll: %v", err)
+		}
+		gotPartial = p
+		if p == "part one part two" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotPartial != "part one part two" {
+		t.Fatalf("live preview = %q, want %q", gotPartial, "part one part two")
+	}
+
+	finalText, err := tr.StopStream(ctx)
+	if err != nil {
+		t.Fatalf("StopStream: %v", err)
+	}
+	if finalText != "part one part two" {
+		t.Fatalf("StopStream = %q, want %q", finalText, "part one part two")
+	}
+}
