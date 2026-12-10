@@ -9,7 +9,12 @@ import (
 func TestFinalCapabilitiesCatalog(t *testing.T) {
 	for _, m := range Catalog {
 		c, ok := FinalCapabilitiesFor(m.Name)
-		want := FinalCapabilities{NativeStreaming: m.Streaming, StreamingFinal: (m.Engine == "sherpa" || m.Engine == "crisp") && m.Streaming, IncrementalSegments: m.Name == "parakeet-tdt-0.6b-v2" && m.Engine == "sherpa" && !m.Streaming}
+		offlineEngine := m.Engine == "whisper" || m.Engine == "sherpa" || m.Engine == "crisp" || m.Engine == "llama"
+		want := FinalCapabilities{
+			NativeStreaming:     m.Streaming,
+			StreamingFinal:      (m.Engine == "sherpa" || m.Engine == "crisp") && m.Streaming,
+			IncrementalSegments: offlineEngine && !m.Streaming,
+		}
 		if !ok || c != want || m.FinalCapabilities() != want {
 			t.Errorf("%s: got %+v, want %+v", m.Name, c, want)
 		}
@@ -64,9 +69,20 @@ func TestFinalModesStrictParsingAndUnknownIdentity(t *testing.T) {
 		}
 	}
 	// Eligibility checks the engine/layout flags too, not merely the name.
-	for _, m := range []KnownModel{{Name: "parakeet-tdt-0.6b-v2", Engine: "whisper"}, {Name: "parakeet-tdt-0.6b-v2", Engine: "sherpa", Streaming: true}} {
+	for _, m := range []KnownModel{
+		{Name: "parakeet-tdt-0.6b-v2", Engine: "unknown"},
+		{Name: "parakeet-tdt-0.6b-v2", Engine: ""},
+		{Name: "parakeet-tdt-0.6b-v2", Engine: "sherpa", Streaming: true},
+		{Name: "cohere-transcribe-2.0-nano", Engine: "crisp", Streaming: true},
+	} {
 		if m.FinalCapabilities().IncrementalSegments {
 			t.Errorf("unsafe segment eligibility: %+v", m)
+		}
+	}
+	// Non-streaming models across all supported offline engines are eligible.
+	for _, name := range []string{"cohere-transcribe-2.0-nano", "parakeet-tdt-0.6b-v2", "whisper-base.en", "granite-speech-5.0-2b"} {
+		if err := ValidateFinalSelection(name, FinalSegments); err != nil {
+			t.Errorf("ValidateFinalSelection(%q, segments) = %v, want nil", name, err)
 		}
 	}
 	if (KnownModel{Engine: "whisper", Streaming: true}).FinalCapabilities().StreamingFinal {

@@ -24,11 +24,15 @@ type FinalCapabilities struct {
 }
 
 // FinalCapabilities derives eligibility from catalog identity and runtime flags.
+// Any offline catalog model on a supported engine can process silence-bounded
+// segments incrementally during capture; slow models are bounded by the live
+// backlog budget and fall back to after-stop replay automatically.
 func (m KnownModel) FinalCapabilities() FinalCapabilities {
+	offlineEngine := m.Engine == "whisper" || m.Engine == "sherpa" || m.Engine == "crisp" || m.Engine == "llama"
 	return FinalCapabilities{
 		NativeStreaming:     m.Streaming,
 		StreamingFinal:      (m.Engine == "sherpa" || m.Engine == "crisp") && m.Streaming,
-		IncrementalSegments: m.Name == "parakeet-tdt-0.6b-v2" && m.Engine == "sherpa" && !m.Streaming,
+		IncrementalSegments: offlineEngine && !m.Streaming,
 	}
 }
 
