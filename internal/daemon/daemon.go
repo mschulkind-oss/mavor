@@ -69,6 +69,7 @@ type Daemon struct {
 	output               output.Dispatcher
 	overlay              overlay.Overlay
 	ducker               audio.Ducker
+	duckQ                *duckQueue
 	logger               *slog.Logger
 	errorDuration        time.Duration
 	startupErrorDuration time.Duration
@@ -296,6 +297,7 @@ func New(c Config) *Daemon {
 		output:               c.Output,
 		overlay:              c.Overlay,
 		ducker:               ducker,
+		duckQ:                newDuckQueue(),
 		logger:               c.Logger,
 		errorDuration:        errDur,
 		startupErrorDuration: startupErrDur,
@@ -467,12 +469,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// An error here now means the device would not confirm the restore —
 	// i.e. it may still be muted — which is worth a log line on the way out
 	// rather than silence. Ducking is keyed on an active capture, so restore
-	// exactly when one was in progress.
+	// exactly when one was in progress, and always drain any queued duck or
+	// restore before exiting so background audio is never left muted.
 	if d.machine.Snapshot().Recording() {
-		if err := d.ducker.Restore(); err != nil {
-			d.logger.Warn("ducking: restore on shutdown failed — background audio may still be ducked", "err", err)
-		}
+		d.duckQ.Enqueue(func() {
+			if err := d.ducker.Restore(); err != nil {
+				d.logger.Warn("ducking: restore on shutdown failed — background audio may still be ducked", "err", err)
+			}
+		})
 	}
+	d.waitDucking()
 	_ = d.overlay.Close()
 	if closer, ok := d.transcriber.(io.Closer); ok {
 		_ = closer.Close()
@@ -741,13 +747,10 @@ func (d *Daemon) startRecording() state.State {
 	// The snapshot now names this recording, so the derived stack paints the
 	// recording row ahead of any earlier cycle still awaiting output.
 	d.showDerived()
-	// Each ducker says what it did, at info: this line used to claim the whole
-	// set had ducked, which a mixer that muted nothing sat quietly beside.
-	if err := d.ducker.Duck(); err != nil {
-		d.logger.Warn("ducking: duck failed", "err", err)
-	} else {
-		d.logger.Debug("ducking: complete")
-	}
+	// Ducking runs asynchronously in FIFO order alongside capture start so
+	// sound-server subprocesses (wpctl/pactl) and network OSC mixers never
+	// delay recording onset. Each ducker logs what it did at info.
+	d.duckAsync()
 	d.logger.Info("pipeline: starting recorder", "cycle", id)
 	if err := d.recorder.Start(ctx); err != nil {
 		d.abortCycle(ctx, cycle, "pipeline: recorder start failed — returning to idle", err)
@@ -805,12 +808,9 @@ func (d *Daemon) stopRecording() state.State {
 	// Capture is finished — only the tail is being decoded — so bring background
 	// media back up rather than holding it down for the transcription. This is
 	// the ruled feel (OQ-5): restored on key release, on every stop path, even
-	// one whose WAV did not reap cleanly.
-	if rerr := d.ducker.Restore(); rerr != nil {
-		d.logger.Warn("ducking: restore failed", "err", rerr)
-	} else {
-		d.logger.Debug("ducking: restore complete")
-	}
+	// one whose WAV did not reap cleanly. Queued asynchronously so restore
+	// latency never delays transcription start.
+	d.restoreAsync()
 	if started := cycle.startedAt; !started.IsZero() {
 		d.logPerf("stop", id, "recording_ms", time.Since(started).Milliseconds())
 	} else {
@@ -841,10 +841,32 @@ func (d *Daemon) abortCycle(ctx context.Context, cycle *dictationCycle, reason s
 	d.reportCycleError(ctx, cycle, reason, err)
 	d.machine.AbortRecording()
 	d.recording = nil
-	if rerr := d.ducker.Restore(); rerr != nil {
-		d.logger.Warn("ducking: restore failed", "err", rerr)
-	}
+	d.restoreAsync()
 	d.dispatcher.complete(cycle.id, &dispatchOutcome{keepError: true})
+}
+
+func (d *Daemon) duckAsync() {
+	d.duckQ.Enqueue(func() {
+		if err := d.ducker.Duck(); err != nil {
+			d.logger.Warn("ducking: duck failed", "err", err)
+		} else {
+			d.logger.Debug("ducking: complete")
+		}
+	})
+}
+
+func (d *Daemon) restoreAsync() {
+	d.duckQ.Enqueue(func() {
+		if rerr := d.ducker.Restore(); rerr != nil {
+			d.logger.Warn("ducking: restore failed", "err", rerr)
+		} else {
+			d.logger.Debug("ducking: restore complete")
+		}
+	})
+}
+
+func (d *Daemon) waitDucking() {
+	d.duckQ.Wait()
 }
 
 // reportCycleError paints a failure and records it as the daemon's last

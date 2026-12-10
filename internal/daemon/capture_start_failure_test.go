@@ -65,6 +65,7 @@ func TestCaptureStartFailureRestoresDuckingAndAdvancesTheQueue(t *testing.T) {
 	if resp.Recording {
 		t.Fatalf("failed start still reports a recording: %+v", resp)
 	}
+	d.waitDucking()
 	if ducker.IsDucked() {
 		t.Fatal("aborted capture left background audio ducked")
 	}
@@ -87,6 +88,7 @@ func TestCaptureStartFailureRestoresDuckingAndAdvancesTheQueue(t *testing.T) {
 	if resp := sendWithRetry(t, sock, "start"); resp.State != "recording" {
 		t.Fatalf("start after abort returned %q, want recording", resp.State)
 	}
+	d.waitDucking()
 	if !ducker.IsDucked() {
 		t.Fatal("second recording did not duck")
 	}

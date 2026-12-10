@@ -312,6 +312,7 @@ func TestDuckingRestoresWhenCaptureStops(t *testing.T) {
 	// Toggle: Idle -> Recording
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "recording")
+	d.waitDucking()
 
 	if !ducker.IsDucked() {
 		t.Fatalf("ducker should be ducked while in Recording")
@@ -324,11 +325,13 @@ func TestDuckingRestoresWhenCaptureStops(t *testing.T) {
 	// back now, and the restore is not repeated when the tail finishes.
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "transcribing")
+	d.waitDucking()
 	if ducker.IsDucked() {
 		t.Fatalf("ducker should be restored as capture stops, not held through the tail")
 	}
 
 	waitForState(t, sock, "idle")
+	d.waitDucking()
 	duckCalls, restoreCalls := ducker.Calls()
 	if duckCalls != 1 || restoreCalls != 1 {
 		t.Errorf("ducker calls = (%d, %d), want exactly one duck and one restore", duckCalls, restoreCalls)
@@ -346,12 +349,14 @@ func TestDuckingRestoresOnTranscribeFailure(t *testing.T) {
 
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "recording")
+	d.waitDucking()
 	if !ducker.IsDucked() {
 		t.Fatalf("ducker should be ducked in Recording")
 	}
 
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "idle")
+	d.waitDucking()
 	if ducker.IsDucked() {
 		t.Fatalf("ducker should be restored after transcribe failure")
 	}
@@ -739,12 +744,14 @@ func TestDuckingRestoresOnEnteringTranscribing(t *testing.T) {
 
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "recording")
+	d.waitDucking()
 	if !ducker.IsDucked() {
 		t.Fatalf("ducker should be ducked while Recording")
 	}
 
 	sendWithRetry(t, sock, "toggle")
 	waitForState(t, sock, "transcribing")
+	d.waitDucking()
 	if ducker.IsDucked() {
 		t.Fatalf("ducker should be restored on entering Transcribing, not held through the tail")
 	}

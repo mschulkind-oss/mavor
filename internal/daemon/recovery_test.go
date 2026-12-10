@@ -63,6 +63,7 @@ func TestDaemonAbortsImmediatelyWhenRecorderExitsUnexpectedly(t *testing.T) {
 	if !sawErrorText {
 		t.Errorf("overlay never showed recorder exit error; texts = %v", ov.Texts())
 	}
+	d.waitDucking()
 	if ducker.IsDucked() {
 		t.Errorf("expected ducking to be restored after unexpected recorder exit")
 	}
