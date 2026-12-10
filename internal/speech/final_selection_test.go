@@ -49,15 +49,21 @@ func TestResolveFinalSelectionChecksActualLayout(t *testing.T) {
 		t.Fatalf("wrong actual layout: %v", e)
 	}
 }
-func TestSegmentsAutoPreviewSharesAggregate(t *testing.T) {
+func TestSegmentsAutoPreviewPreservesCompanionPlan(t *testing.T) {
 	cfg := config.Default()
+	cfg.Paths.Models = t.TempDir()
 	cfg.Model = "parakeet-tdt-0.6b-v2"
 	cfg.Advanced.FinalMode = "segments"
 	cfg.Preview.Source = "auto"
 	cfg.Preview.Enabled = true
+	// Without the companion installed, auto falls back to phrases while still
+	// naming the default companion for `mavor setup` to install.
 	plan, e := ResolvePreview(cfg)
-	if e != nil || plan.Mode != PreviewPhrases || plan.Companion != "" || len(PreviewModels(cfg)) != 0 {
+	if e != nil || plan.Mode != PreviewPhrases || plan.Companion != "" {
 		t.Fatalf("%+v %v", plan, e)
+	}
+	if got := PreviewModels(cfg); len(got) != 1 || got[0] != DefaultCompanionModel {
+		t.Fatalf("PreviewModels = %v, want [%s]", got, DefaultCompanionModel)
 	}
 }
 func TestChunkingForwardsFinalAbort(t *testing.T) {

@@ -42,11 +42,12 @@ type Resolution struct {
 // setup` leaves the current config fully runnable, so reaching this error
 // means the config changed after setup — which is what the message says.
 func Resolve(cfg config.Config) (Resolution, error) {
-	mode, err := models.ParseFinalMode(cfg.Advanced.FinalMode)
+	parsed, err := models.ParseFinalMode(cfg.Advanced.FinalMode)
 	if err != nil {
 		return Resolution{}, err
 	}
-	if err := models.ValidateFinalSelection(cfg.Model, mode); err != nil {
+	mode, err := models.ResolveFinalMode(cfg.Model, parsed)
+	if err != nil {
 		return Resolution{}, err
 	}
 	sel, err := models.Select(cfg.Model, cfg.Advanced.Placement, cfg.Advanced.Server)
@@ -108,7 +109,7 @@ func Resolve(cfg config.Config) (Resolution, error) {
 			if e != nil {
 				return Resolution{}, e
 			}
-			if (mode == models.FinalStreaming) != info.Streaming {
+			if parsed != models.FinalAuto && (mode == models.FinalStreaming) != info.Streaming {
 				return Resolution{}, fmt.Errorf("speech: final mode %s conflicts with loaded model layout", mode)
 			}
 		}

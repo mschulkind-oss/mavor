@@ -462,7 +462,7 @@ func Default() Config {
 			PreviewWidth: DefaultPreviewWidth,
 		},
 		Advanced: Advanced{
-			FinalMode:     string(models.FinalAfterStop),
+			FinalMode:     string(models.FinalAuto),
 			SilenceFilter: false,
 			Placement:     "auto",
 			Threads:       PhysicalCores(),
@@ -548,7 +548,7 @@ func (c *Config) Resolve() {
 	}
 
 	if c.Advanced.FinalMode == "" {
-		c.Advanced.FinalMode = string(models.FinalAfterStop)
+		c.Advanced.FinalMode = string(models.FinalAuto)
 	}
 	if c.Advanced.Placement == "" {
 		c.Advanced.Placement = "auto"

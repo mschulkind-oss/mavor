@@ -28,9 +28,12 @@ type FinalSession interface {
 	Cancel(context.Context) error
 }
 type FinalSessionOptions struct {
-	Mode      models.FinalMode
-	Logger    *slog.Logger
-	OnPartial func(string)
+	Mode               models.FinalMode
+	Logger             *slog.Logger
+	OnPartial          func(string)
+	MinSegmentDuration time.Duration
+	MaxSegmentDuration time.Duration
+	SilenceDuration    time.Duration
 }
 type FinalStats struct {
 	CapturedSamples, LiveSamples, TailSamples, PendingSamplesAtRelease, PeakPendingSamples int64
@@ -45,7 +48,11 @@ type FinalResult struct {
 	Stats                     FinalStats
 }
 
-const finalBudgetSamples = 24 * 16000
+const (
+	finalSampleRate       = 16000
+	finalBudgetSamples    = 24 * finalSampleRate
+	defaultSegmentSilence = 450 * time.Millisecond
+)
 
 type finalSession struct {
 	opMu                      sync.Mutex
@@ -53,6 +60,11 @@ type finalSession struct {
 	t                         Transcriber
 	stream                    StreamTranscriber
 	opts                      FinalSessionOptions
+	minSegSamples             int
+	maxSegSamples             int
+	silenceSamples            int
+	maxSegDur                 time.Duration
+	budgetSamples             int64
 	lifetime                  context.Context
 	cancelLifetime            context.CancelFunc
 	ctx                       context.Context
@@ -77,8 +89,47 @@ func NewFinalSession(ctx context.Context, t Transcriber, opts FinalSessionOption
 	if err != nil {
 		return nil, err
 	}
+	if mode == models.FinalAuto {
+		mode = models.FinalAfterStop
+	}
 	opts.Mode = mode
-	s := &finalSession{t: t, opts: opts, queue: make(chan []byte, 1024), done: make(chan struct{}), digest: sha256.New()}
+	minDur := opts.MinSegmentDuration
+	if minDur <= 0 {
+		minDur = DefaultMinChunkDuration
+	}
+	maxDur := opts.MaxSegmentDuration
+	if maxDur <= 0 {
+		maxDur = DefaultMaxChunkDuration
+	}
+	if maxDur < minDur {
+		maxDur = minDur
+	}
+	silDur := opts.SilenceDuration
+	if silDur <= 0 {
+		silDur = defaultSegmentSilence
+	}
+	minSamples := int(minDur * finalSampleRate / time.Second)
+	maxSamples := int(maxDur * finalSampleRate / time.Second)
+	silSamples := int(silDur * finalSampleRate / time.Second)
+	budget := int64(finalBudgetSamples)
+	if mode == models.FinalSegments {
+		// Accumulating an unsplit segment up to maxSamples is normal and must
+		// not falsely trigger the backlog overload guard.
+		budget = int64(maxSamples) + finalBudgetSamples
+	}
+	queueCap := max(1024, int(budget/480)+256)
+	s := &finalSession{
+		t:              t,
+		opts:           opts,
+		minSegSamples:  minSamples,
+		maxSegSamples:  maxSamples,
+		silenceSamples: silSamples,
+		maxSegDur:      maxDur,
+		budgetSamples:  budget,
+		queue:          make(chan []byte, queueCap),
+		done:           make(chan struct{}),
+		digest:         sha256.New(),
+	}
 	s.lifetime, s.cancelLifetime = context.WithCancel(ctx)
 	s.ctx, s.cancel = context.WithCancel(s.lifetime)
 	if mode == models.FinalStreaming {
@@ -149,9 +200,9 @@ func (s *finalSession) enqueueLocked(pcm []byte) error {
 		return nil
 	}
 	n := int64(len(pcm) / 2)
-	if s.pending+n > finalBudgetSamples {
+	if s.pending+n > s.budgetSamples {
 		s.stats.Overloaded = true
-		s.failLocked("live audio backlog exceeded 24 seconds")
+		s.failLocked("live audio backlog exceeded budget")
 		return errors.New(s.reason)
 	}
 	select {
@@ -226,14 +277,14 @@ func (s *finalSession) work() {
 						} else {
 							s.quiet = 0
 						}
-						if len(s.segment) >= 32000 && s.quiet >= 7200 {
+						if len(s.segment) >= s.minSegSamples && s.quiet >= s.silenceSamples {
 							if err := s.decodeSegment(); err != nil {
 								s.FailLive(err.Error())
 								return
 							}
 						}
-						if len(s.segment) >= 12*16000 {
-							s.FailLive("no safe segment boundary within 12 seconds")
+						if len(s.segment) >= s.maxSegSamples {
+							s.FailLive(fmt.Sprintf("no safe segment boundary within %s", s.maxSegDur))
 							return
 						}
 					}

@@ -322,6 +322,11 @@ func finalModesText(c models.FinalCapabilities) string {
 
 func selectedFinalMode(name, active string, mode models.FinalMode) models.FinalMode {
 	if active != "" && name == active {
+		if mode == models.FinalAuto {
+			if resolved, err := models.ResolveFinalMode(name, mode); err == nil {
+				return resolved
+			}
+		}
 		return mode
 	}
 	return ""

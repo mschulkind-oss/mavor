@@ -28,21 +28,31 @@ func TestFinalCapabilitiesCatalog(t *testing.T) {
 		if !reflect.DeepEqual(c.Modes(), modes) {
 			t.Errorf("%s modes = %v", m.Name, c.Modes())
 		}
-		for _, mode := range []FinalMode{FinalAfterStop, FinalStreaming, FinalSegments, "invalid"} {
-			supported := mode == FinalAfterStop || mode == FinalStreaming && want.StreamingFinal || mode == FinalSegments && want.IncrementalSegments
+		for _, mode := range []FinalMode{FinalAuto, FinalAfterStop, FinalStreaming, FinalSegments, "invalid"} {
+			supported := mode == FinalAuto || mode == FinalAfterStop || mode == FinalStreaming && want.StreamingFinal || mode == FinalSegments && want.IncrementalSegments
 			if c.Supports(mode) != supported || (ValidateFinalSelection(m.Name, mode) == nil) != supported {
 				t.Errorf("%s/%s eligibility mismatch", m.Name, mode)
 			}
+		}
+		resolved, err := ResolveFinalMode(m.Name, FinalAuto)
+		wantAuto := FinalAfterStop
+		if want.StreamingFinal {
+			wantAuto = FinalStreaming
+		} else if want.IncrementalSegments {
+			wantAuto = FinalSegments
+		}
+		if err != nil || resolved != wantAuto {
+			t.Errorf("%s auto resolved = (%q, %v), want %q", m.Name, resolved, err, wantAuto)
 		}
 	}
 }
 
 func TestFinalModesStrictParsingAndUnknownIdentity(t *testing.T) {
-	for _, s := range []string{"", "after-stop", "streaming", "segments"} {
+	for _, s := range []string{"", "auto", "after-stop", "streaming", "segments"} {
 		got, err := ParseFinalMode(s)
 		want := FinalMode(s)
 		if s == "" {
-			want = FinalAfterStop
+			want = FinalAuto
 		}
 		if err != nil || got != want {
 			t.Errorf("parse %q = %q, %v", s, got, err)
@@ -50,7 +60,7 @@ func TestFinalModesStrictParsingAndUnknownIdentity(t *testing.T) {
 	}
 	for _, s := range []string{"Streaming", " streaming", "segments ", "batch"} {
 		_, err := ParseFinalMode(s)
-		if err == nil || !strings.Contains(err.Error(), "after-stop, streaming, segments") {
+		if err == nil || !strings.Contains(err.Error(), "auto, after-stop, streaming, segments") {
 			t.Errorf("parse %q: %v", s, err)
 		}
 	}
@@ -61,6 +71,9 @@ func TestFinalModesStrictParsingAndUnknownIdentity(t *testing.T) {
 		}
 		if err := ValidateFinalSelection(name, FinalAfterStop); err != nil {
 			t.Fatal(err)
+		}
+		if got, err := ResolveFinalMode(name, FinalAuto); err != nil || got != FinalAfterStop {
+			t.Errorf("unknown %q auto = (%q, %v), want after-stop", name, got, err)
 		}
 		for _, mode := range []FinalMode{FinalStreaming, FinalSegments, "invalid"} {
 			if ValidateFinalSelection(name, mode) == nil {

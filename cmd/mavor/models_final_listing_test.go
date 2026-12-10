@@ -140,8 +140,8 @@ func TestFinalListingDefaultAndCustomPath(t *testing.T) {
 		if err := json.Unmarshal(b.Bytes(), &raw); err != nil {
 			t.Fatal(err)
 		}
-		if raw.Configured != "after-stop" {
-			t.Fatal("default isn't after-stop")
+		if raw.Configured != "auto" {
+			t.Fatalf("default = %q, want auto", raw.Configured)
 		}
 		activeCount := 0
 		for _, row := range raw.Models {
@@ -150,8 +150,8 @@ func TestFinalListingDefaultAndCustomPath(t *testing.T) {
 			selected, exists := row["selected_final_mode"]
 			if active {
 				activeCount++
-				if string(selected) != `"after-stop"` {
-					t.Error("native capability implied active live mode")
+				if string(selected) != `"streaming"` {
+					t.Errorf("auto on native streaming model selected %s, want \"streaming\"", string(selected))
 				}
 			} else if exists {
 				t.Error("nonactive selection not omitted")

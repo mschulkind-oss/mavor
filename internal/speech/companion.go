@@ -138,9 +138,6 @@ func ResolvePreview(cfg config.Config) (PreviewPlan, error) {
 	src := strings.TrimSpace(cfg.Preview.Source)
 	switch src {
 	case "", "auto":
-		if cfg.Advanced.FinalMode == string(models.FinalSegments) {
-			return PreviewPlan{Mode: PreviewPhrases, Reason: "preview reads provisional completed main segments; no separate phrase decoding"}, nil
-		}
 		return resolveAutoPreview(cfg), nil
 	case "phrases":
 		if cfg.Advanced.FinalMode == string(models.FinalStreaming) {
@@ -232,7 +229,7 @@ func PreviewModels(cfg config.Config) []string {
 	case "phrases":
 		return nil
 	case "", "auto":
-		if streamingModel(cfg.Model) || cfg.Advanced.FinalMode == string(models.FinalSegments) {
+		if streamingModel(cfg.Model) {
 			return nil
 		}
 		return []string{DefaultCompanionModel}

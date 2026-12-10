@@ -224,7 +224,11 @@ func runDaemon(verbose bool, logFile string) error {
 		upgradeWatch = getBinaryPath()
 	}
 
-	finalMode, _ := models.ParseFinalMode(cfg.Advanced.FinalMode)
+	parsedFinalMode, _ := models.ParseFinalMode(cfg.Advanced.FinalMode)
+	finalMode, err := models.ResolveFinalMode(cfg.Model, parsedFinalMode)
+	if err != nil {
+		finalMode = parsedFinalMode
+	}
 	d := daemon.New(daemon.Config{
 		FinalMode:           finalMode,
 		Socket:              cfg.Paths.Socket,

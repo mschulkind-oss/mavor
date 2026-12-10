@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mschulkind-oss/mavor/internal/audio"
 	"github.com/mschulkind-oss/mavor/internal/models"
@@ -237,7 +238,14 @@ func TestFinalSegmentsCoverageQuietTailAndRepetition(t *testing.T) {
 	samples[len(samples)-1] = 22
 	path, b := finalWAV(t, samples)
 	f := &segmentFake{original: path, entered: make(chan struct{}, 1)}
-	s := newFinal(t, f, models.FinalSegments)
+	s, err := NewFinalSession(t.Context(), f, FinalSessionOptions{
+		Mode:               models.FinalSegments,
+		MinSegmentDuration: 2 * time.Second,
+		MaxSegmentDuration: 12 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Feed uneven even byte lengths. A completed segment must decode BEFORE
 	// release, independently of the caller/producer cadence.
 	for i := 0; i < 65000; i += 998 {
@@ -272,12 +280,85 @@ func TestFinalSegmentsUnsplittableReplays(t *testing.T) {
 	}
 	path, b := finalWAV(t, samples)
 	f := &segmentFake{original: path}
-	s := newFinal(t, f, models.FinalSegments)
+	s, err := NewFinalSession(t.Context(), f, FinalSessionOptions{
+		Mode:               models.FinalSegments,
+		MinSegmentDuration: 2 * time.Second,
+		MaxSegmentDuration: 12 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = s.Feed(b)
 	r, e := s.Finish(t.Context(), path)
 	if e != nil || r.ActualMode != models.FinalAfterStop || !strings.Contains(r.ReplayReason, "safe segment") || f.replay != 1 {
 		t.Fatalf("%+v %v", r, e)
 	}
+}
+
+// Default segment thresholds match ChunkingTranscriber (15s min, 28s max):
+// short dictations are never fragmented into multiple segments, while long
+// dictations decode completed 15-28s chunks during capture before release.
+func TestFinalSegmentsDefaultWindowMatchesChunking(t *testing.T) {
+	t.Run("short dictation is never fragmented", func(t *testing.T) {
+		// 10 seconds with multiple 500ms pauses — must remain a single segment.
+		samples := make([]int16, 10*16000)
+		for i := range samples {
+			sec := i / 16000
+			if sec != 3 && sec != 6 {
+				samples[i] = 10000
+			}
+		}
+		path, b := finalWAV(t, samples)
+		f := &segmentFake{original: path}
+		s := newFinal(t, f, models.FinalSegments)
+		if err := s.Feed(b); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Snapshot().Segments; got != 0 {
+			t.Fatalf("short 10s clip split prematurely during capture: segments=%d", got)
+		}
+		r, err := s.Finish(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.ActualMode != models.FinalSegments || r.Stats.Segments != 1 || f.replay != 0 {
+			t.Fatalf("short clip: %+v replay=%d", r, f.replay)
+		}
+	})
+
+	t.Run("long dictation chunks during capture at 15-28s pause", func(t *testing.T) {
+		// 16s speech + 0.5s pause + 4s speech = 20.5s total.
+		// First chunk (16.5s) must decode during capture; only 4s tail remains.
+		const rate = 16000
+		samples := make([]int16, 20*rate+rate/2)
+		for i := 0; i < 16*rate; i++ {
+			samples[i] = 10000
+		}
+		for i := 16*rate + rate/2; i < len(samples); i++ {
+			samples[i] = 10000
+		}
+		path, b := finalWAV(t, samples)
+		f := &segmentFake{original: path, entered: make(chan struct{}, 1)}
+		s := newFinal(t, f, models.FinalSegments)
+		for off := 0; off < len(b); off += 960 {
+			end := min(off+960, len(b))
+			if err := s.Feed(b[off:end]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case <-f.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first 16.5s chunk did not decode during capture")
+		}
+		r, err := s.Finish(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.ActualMode != models.FinalSegments || r.Stats.Segments != 2 || f.replay != 0 || len(f.samples) != len(samples) {
+			t.Fatalf("long clip: %+v samples=%d replay=%d", r, len(f.samples), f.replay)
+		}
+	})
 }
 func TestFinalModesConstructorAndDefault(t *testing.T) {
 	if _, e := NewFinalSession(t.Context(), &Mock{}, FinalSessionOptions{Mode: models.FinalStreaming}); e == nil {

@@ -688,11 +688,12 @@ func checkRuntime() (bool, string) {
 	if loadErr != nil {
 		return false, loadErr.Error()
 	}
-	mode, err := models.ParseFinalMode(cfg.Advanced.FinalMode)
+	parsed, err := models.ParseFinalMode(cfg.Advanced.FinalMode)
 	if err != nil {
 		return false, err.Error()
 	}
-	if err := models.ValidateFinalSelection(cfg.Model, mode); err != nil {
+	mode, err := models.ResolveFinalMode(cfg.Model, parsed)
+	if err != nil {
 		return false, err.Error()
 	}
 	sel, err := models.Select(cfg.Model, cfg.Advanced.Placement, cfg.Advanced.Server)

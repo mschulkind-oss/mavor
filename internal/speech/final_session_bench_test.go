@@ -39,15 +39,15 @@ func (p *proportionalTranscriber) Transcribe(ctx context.Context, wavPath string
 	return "segment", nil
 }
 
-// buildMultiSegmentPCM builds nSegments of 2.5s speech separated by 0.5s pauses
-// (16 kHz mono s16le).
-func buildMultiSegmentPCM(nSegments int) ([]int16, []byte) {
+// buildMultiSegmentPCM builds nSegments of speechDur speech separated by 0.5s
+// pauses (16 kHz mono s16le).
+func buildMultiSegmentPCM(nSegments int, speechDur time.Duration) ([]int16, []byte) {
 	const (
 		rate       = 16000
-		speechN    = 2500 * rate / 1000 // 2.5s
-		pauseN     = 500 * rate / 1000  // 0.5s (>= 450ms boundary)
+		pauseN     = 500 * rate / 1000 // 0.5s (>= 450ms boundary)
 		speechTone = int16(4000)
 	)
+	speechN := int(speechDur * rate / time.Second)
 	samples := make([]int16, 0, nSegments*(speechN+pauseN))
 	for i := range nSegments {
 		for range speechN {
@@ -65,19 +65,24 @@ func buildMultiSegmentPCM(nSegments int) ([]int16, []byte) {
 }
 
 // TestFinalSegmentsReducesPostStopLatency proves that overlapping segment
-// transcription with capture completes earlier segments before release, so
-// Finish() only pays for the final tail segment instead of the full recording.
+// transcription with capture (using the default 15-28s chunk-aligned window)
+// completes earlier chunks before release, so Finish() only pays for the final
+// tail chunk instead of the full recording.
 func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
-	const nSegments = 4
-	samples, pcm := buildMultiSegmentPCM(nSegments)
+	const (
+		nSegments = 3
+		speechDur = 16 * time.Second // 49s total, matching real long dictations
+	)
+	samples, pcm := buildMultiSegmentPCM(nSegments, speechDur)
 	wavPath := filepath.Join(t.TempDir(), "multi.wav")
 	if err := audio.WriteWAV(wavPath, samples, 16000); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Remove(wavPath)
 
-	// Simulate ~40x realtime GPU model (25ms per 1s audio -> ~290ms full WAV, ~62ms tail).
-	const rtf = 0.025
+	// Simulate ~40x realtime GPU model (e.g. cohere-transcribe-2.0-nano ->
+	// ~1.2s full WAV, ~0.4s tail). Scale down 10x in test for fast CI (~120ms vs ~40ms).
+	const rtf = 0.005
 
 	// 1. After-stop baseline.
 	baseTr := &proportionalTranscriber{rtf: rtf}
@@ -98,9 +103,9 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 		t.Fatalf("after-stop unexpected result: %+v calls=%d", baseRes, baseTr.calls)
 	}
 
-	// 2. Incremental segments: feed all segments, allow background worker to
-	// finish the first nSegments-1 completed segments while "speaking", then
-	// measure Finish() post-stop latency.
+	// 2. Incremental segments with default 15-28s thresholds: feed all chunks,
+	// allow background worker to finish the first nSegments-1 completed chunks
+	// while "speaking", then measure Finish() post-stop latency.
 	segTr := &proportionalTranscriber{rtf: rtf}
 	segSession, err := NewFinalSession(t.Context(), segTr, FinalSessionOptions{Mode: models.FinalSegments})
 	if err != nil {
@@ -140,17 +145,18 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 	if segPostStop >= basePostStop/2 {
 		t.Fatalf("expected segments post-stop latency (%v) to be < half of after-stop (%v)", segPostStop, basePostStop)
 	}
-	t.Logf("post-stop latency: after-stop=%v vs segments=%v (%.1fx faster after stop)",
+	t.Logf("49s dictation post-stop latency: after-stop=%v vs segments=%v (%.1fx faster after stop)",
 		basePostStop.Round(time.Millisecond), segPostStop.Round(time.Millisecond),
 		float64(basePostStop)/float64(segPostStop))
 }
 
 func BenchmarkFinalPostStopLatency(b *testing.B) {
 	const (
-		nSegments = 4
-		rtf       = 0.025 // 40x realtime
+		nSegments = 3
+		speechDur = 16 * time.Second // 49s total, default 15-28s chunk window
+		rtf       = 0.025            // 40x realtime (cohere-transcribe-2.0-nano on GPU)
 	)
-	samples, pcm := buildMultiSegmentPCM(nSegments)
+	samples, pcm := buildMultiSegmentPCM(nSegments, speechDur)
 	wavPath := filepath.Join(b.TempDir(), "bench.wav")
 	if err := audio.WriteWAV(wavPath, samples, 16000); err != nil {
 		b.Fatal(err)
