@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,8 +17,16 @@ import (
 // with audio duration (e.g. rtf=0.025 corresponds to 40x realtime, matching
 // cohere-transcribe-2.0-nano on GPU).
 type proportionalTranscriber struct {
-	rtf   float64
-	calls int
+	mu      sync.Mutex
+	rtf     float64
+	calls   int
+	decoded time.Duration
+}
+
+func (p *proportionalTranscriber) totalDecoded() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.decoded
 }
 
 func (p *proportionalTranscriber) Transcribe(ctx context.Context, wavPath string) (string, error) {
@@ -35,7 +44,10 @@ func (p *proportionalTranscriber) Transcribe(ctx context.Context, wavPath string
 		case <-t.C:
 		}
 	}
+	p.mu.Lock()
 	p.calls++
+	p.decoded += dur
+	p.mu.Unlock()
 	return "segment", nil
 }
 
@@ -80,9 +92,7 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 	}
 	defer os.Remove(wavPath)
 
-	// Simulate ~40x realtime GPU model (e.g. cohere-transcribe-2.0-nano ->
-	// ~1.2s full WAV, ~0.4s tail). Scale down 10x in test for fast CI (~120ms vs ~40ms).
-	const rtf = 0.005
+	const rtf = 0
 
 	// 1. After-stop baseline.
 	baseTr := &proportionalTranscriber{rtf: rtf}
@@ -93,19 +103,18 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 	if err := baseSession.Feed(pcm); err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Now()
 	baseRes, err := baseSession.Finish(t.Context(), wavPath)
-	basePostStop := time.Since(t0)
 	if err != nil {
 		t.Fatalf("after-stop Finish: %v", err)
 	}
 	if baseRes.ActualMode != models.FinalAfterStop || baseTr.calls != 1 {
 		t.Fatalf("after-stop unexpected result: %+v calls=%d", baseRes, baseTr.calls)
 	}
+	basePostStopAudio := baseTr.totalDecoded()
 
 	// 2. Incremental segments with default 15-28s thresholds: feed all chunks,
 	// allow background worker to finish the first nSegments-1 completed chunks
-	// while "speaking", then measure Finish() post-stop latency.
+	// while "speaking", then measure how much audio Finish() still has to decode.
 	segTr := &proportionalTranscriber{rtf: rtf}
 	segSession, err := NewFinalSession(t.Context(), segTr, FinalSessionOptions{Mode: models.FinalSegments})
 	if err != nil {
@@ -130,9 +139,9 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 		t.Fatalf("live segments before release = %d, want %d", got, nSegments-1)
 	}
 
-	t1 := time.Now()
+	segDecodedBeforeStop := segTr.totalDecoded()
 	segRes, err := segSession.Finish(t.Context(), wavPath)
-	segPostStop := time.Since(t1)
+	segPostStopAudio := segTr.totalDecoded() - segDecodedBeforeStop
 	if err != nil {
 		t.Fatalf("segments Finish: %v", err)
 	}
@@ -142,12 +151,12 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 	if segRes.Stats.Segments != nSegments {
 		t.Fatalf("total segments = %d, want %d", segRes.Stats.Segments, nSegments)
 	}
-	if segPostStop >= basePostStop/2 {
-		t.Fatalf("expected segments post-stop latency (%v) to be < half of after-stop (%v)", segPostStop, basePostStop)
+	if segPostStopAudio >= basePostStopAudio/2 {
+		t.Fatalf("expected segments post-stop audio (%v) to be < half of after-stop (%v)", segPostStopAudio, basePostStopAudio)
 	}
-	t.Logf("49s dictation post-stop latency: after-stop=%v vs segments=%v (%.1fx faster after stop)",
-		basePostStop.Round(time.Millisecond), segPostStop.Round(time.Millisecond),
-		float64(basePostStop)/float64(segPostStop))
+	t.Logf("49s dictation post-stop audio: after-stop=%v vs segments=%v (%.1fx less audio after stop)",
+		basePostStopAudio.Round(time.Millisecond), segPostStopAudio.Round(time.Millisecond),
+		float64(basePostStopAudio)/float64(segPostStopAudio))
 }
 
 func BenchmarkFinalPostStopLatency(b *testing.B) {
