@@ -649,11 +649,12 @@ func listCatalogJSON(w io.Writer, cfg config.Config, installedOnly bool, modeOve
 // verboseFootnotes carries the caveats the per-model fields cannot: what the
 // speed tier is and is not, and that GPU support is a property of the build.
 const verboseFootnotes = `streaming (native-stream) is intrinsic model capability, not the selected execution mode.
-final-modes: after-stop decodes the full recording after release (default);
-streaming finalizes the main native stream; segments processes completed audio
-portions with an offline model. Both live modes are opt-in prototype modes,
-not a quality or speed guarantee. Selected reports configuration, not actual
-cycle execution: failed live work can replay the complete recording after stop.
+final-modes: auto (default) selects streaming for native streaming models and
+segments for offline catalog models; after-stop decodes the full recording after
+release; streaming finalizes the main native stream; segments processes completed
+audio portions with an offline model. Both live modes are prototype modes, not a
+quality or speed guarantee. Selected reports configuration, not actual cycle
+execution: failed live work can replay the complete recording after stop.
 
 speed is a relative tier across this catalog, estimated from architecture and
 parameter count — not a measurement. The few figures marked "measured" come
