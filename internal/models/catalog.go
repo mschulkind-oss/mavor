@@ -533,10 +533,15 @@ var Catalog = []KnownModel{
 		Filename:     "voxtral-mini-4b-realtime-q4_k.gguf",
 		Format:       "raw",
 		DownloadSize: 2524137216,
-		Streaming:    true,
-		Languages:    "multi (13)",
-		Speed:        "moderate",
-		Vocabulary:   "none — Voxtral Realtime does not take a vocabulary prompt",
+		// CrispASR v0.8.57's voxtral4b_stream caps its encoder KV cache at
+		// enc_max_T = 750 (15s including lookahead, ~12.5s of speech) and silently
+		// drops subsequent audio until the 30s server turn reset, so route it
+		// through batch /inference (segments / after-stop) until upstream
+		// implements sliding-window eviction.
+		Streaming:  false,
+		Languages:  "multi (13)",
+		Speed:      "moderate",
+		Vocabulary: "none — Voxtral Realtime does not take a vocabulary prompt",
 	},
 
 	// ---- Useful Sensors Moonshine (sherpa-onnx) ----------------------------

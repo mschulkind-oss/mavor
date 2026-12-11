@@ -102,3 +102,16 @@ func TestFinalModesStrictParsingAndUnknownIdentity(t *testing.T) {
 		t.Fatal("non-sherpa streaming final accepted")
 	}
 }
+
+func TestVoxtral4bRealtimeDoesNotUseBrokenStreamingFinal(t *testing.T) {
+	resolved, err := ResolveFinalMode("voxtral-mini-4b-realtime-crisp", FinalAuto)
+	if err != nil || resolved != FinalSegments {
+		t.Fatalf("ResolveFinalMode(voxtral-mini-4b-realtime-crisp, auto) = (%q, %v), want (%q, nil)", resolved, err, FinalSegments)
+	}
+	if err := ValidateFinalSelection("voxtral-mini-4b-realtime-crisp", FinalStreaming); err == nil {
+		t.Fatal("ValidateFinalSelection(voxtral-mini-4b-realtime-crisp, streaming) = nil, want error")
+	}
+	if err := ValidateFinalSelection("voxtral-mini-4b-realtime-crisp", FinalSegments); err != nil {
+		t.Fatalf("ValidateFinalSelection(voxtral-mini-4b-realtime-crisp, segments) = %v, want nil", err)
+	}
+}
