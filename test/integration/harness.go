@@ -272,17 +272,67 @@ func (h *Harness) waitForWayland() {
 	h.t.Fatal("wayland socket never appeared")
 found:
 	// Sway writes its IPC socket alongside the Wayland one. Wait briefly for
-	// it so swaymsg calls succeed.
+	// it so swaymsg calls succeed, then probe get_outputs until HEADLESS-1 is
+	// registered — Sway creates the socket before its event loop and headless
+	// output are ready, so an immediate swaymsg after globbing can fail.
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		matches, _ := filepath.Glob(filepath.Join(h.XDGRuntime, "sway-ipc.*.sock"))
 		if len(matches) > 0 {
 			h.SwaySock = matches[0]
+			readyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := waitSwayIPCReady(readyCtx, 50*time.Millisecond, func(ctx context.Context) ([]byte, error) {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+				defer probeCancel()
+				return h.desktopCommand(probeCtx, "swaymsg", "-t", "get_outputs")
+			})
+			cancel()
+			if err != nil {
+				h.t.Fatalf("sway IPC readiness: %v", err)
+			}
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	h.t.Fatal("sway IPC socket never appeared")
+}
+
+func formatCmdErr(out []byte, err error) string {
+	var parts []string
+	if s := strings.TrimSpace(string(out)); s != "" {
+		parts = append(parts, s)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if s := strings.TrimSpace(string(exitErr.Stderr)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func waitSwayIPCReady(ctx context.Context, interval time.Duration, probe func(context.Context) ([]byte, error)) error {
+	var last error
+	for {
+		out, err := probe(ctx)
+		if err == nil {
+			if strings.Contains(string(out), `"HEADLESS-1"`) {
+				return nil
+			}
+			last = errors.New("HEADLESS-1 output not yet listed")
+		} else if detail := formatCmdErr(out, err); detail != "" {
+			last = fmt.Errorf("%w (%s)", err, detail)
+		} else {
+			last = err
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%w (last probe: %v)", ctx.Err(), last)
+		case <-timer.C:
+		}
+	}
 }
 
 func (h *Harness) configureOutput(w, hpx int) {
@@ -565,7 +615,7 @@ func (h *Harness) swaymsg(args ...string) string {
 	defer cancel()
 	out, err := h.desktopCommand(ctx, "swaymsg", args...)
 	if err != nil {
-		h.t.Fatalf("swaymsg %v: %v (%s)", args, err, out)
+		h.t.Fatalf("swaymsg %v: %v (%s)", args, err, formatCmdErr(out, err))
 	}
 	return string(out)
 }

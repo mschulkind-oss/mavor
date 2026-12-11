@@ -536,6 +536,44 @@ func TestBlackBackdropRejectsPermanentAbsence(t *testing.T) {
 	}
 }
 
+func TestWaitSwayIPCReady(t *testing.T) {
+	t.Run("recovers after transient error and missing output", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		calls := 0
+		err := waitSwayIPCReady(ctx, time.Millisecond, func(context.Context) ([]byte, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, fmt.Errorf("connect: connection refused")
+			case 2:
+				return []byte(`[]`), nil
+			default:
+				return []byte(`[{"name":"HEADLESS-1"}]`), nil
+			}
+		})
+		if err != nil || calls != 3 {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
+	})
+
+	t.Run("includes stderr on timeout", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		calls := 0
+		err := waitSwayIPCReady(ctx, time.Millisecond, func(context.Context) ([]byte, error) {
+			calls++
+			if calls == 2 {
+				cancel()
+			}
+			return nil, &exec.ExitError{Stderr: []byte("Unable to connect to sway")}
+		})
+		if err == nil || !strings.Contains(err.Error(), "Unable to connect to sway") {
+			t.Fatalf("expected stderr in error, got %v", err)
+		}
+	})
+}
+
 func TestStagingDiagnosticsCommandFailure(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join("..", "reports", "staging-failure", sanitize(t.Name()))) })
 	dir := t.TempDir()
