@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mschulkind-oss/mavor/internal/audio"
 	"github.com/mschulkind-oss/mavor/internal/ipc"
 	"github.com/mschulkind-oss/mavor/internal/speech"
 )
@@ -140,6 +141,8 @@ func start(t *testing.T, opts Options, xdg string) *Harness {
 	}
 	if opts.AudioSink != "" {
 		h.loadNullSink(opts.AudioSink)
+	} else {
+		h.installParecShim()
 	}
 	if opts.FakeTranscript != "" {
 		h.installWhisperShim(opts.FakeTranscript)
@@ -502,6 +505,45 @@ printf '%s\n' ` + shellQuote(transcript) + ` > "${wav}.txt"
 	h.ShimDir = dir
 }
 
+// installParecShim drops a fake parec into the PATH-prepended shim dir for
+// tests that do not request a real AudioSink. It writes a valid 100ms silent
+// 16kHz mono s16le WAV to the output path and stays alive until SIGINT/SIGTERM
+// so the daemon stays in recording state without a PulseAudio/PipeWire server.
+func (h *Harness) installParecShim() {
+	dir := filepath.Join(h.XDGRuntime, "shims")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	silenceWav := filepath.Join(dir, "silence.wav")
+	if err := audio.WriteWAV(silenceWav, make([]int16, 1600), 16000); err != nil {
+		h.t.Fatal(err)
+	}
+	script := `#!/bin/sh
+# Fake parec for integration tests that do not request a real AudioSink.
+out=
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *) out="$arg" ;;
+  esac
+done
+[ -z "$out" ] && { echo "fake parec: missing output path" >&2; exit 1; }
+child=
+trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' INT TERM
+cp ` + shellQuote(silenceWav) + ` "$out"
+while :; do
+  sleep 1 &
+  child=$!
+  wait "$child"
+done
+`
+	dest := filepath.Join(dir, "parec")
+	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.ShimDir = dir
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -574,6 +616,8 @@ func (h *Harness) RunDaemon(ctx context.Context, binary, modelName string, extra
 			h.t.Fatal(err)
 		}
 		if h.ShimDir == "" {
+			h.installWhisperShim("")
+		} else if _, err := os.Stat(filepath.Join(h.ShimDir, "whisper-cli")); err != nil {
 			h.installWhisperShim("")
 		}
 	}
