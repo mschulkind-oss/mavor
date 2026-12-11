@@ -288,7 +288,7 @@ found:
 			})
 			cancel()
 			if err != nil {
-				h.t.Fatalf("sway IPC readiness: %v", err)
+				h.t.Fatalf("swaymsg -t get_outputs readiness: %v", err)
 			}
 			return
 		}
