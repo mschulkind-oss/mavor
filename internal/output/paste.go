@@ -71,6 +71,7 @@ type RealLauncher struct{}
 
 func (RealLauncher) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	applySafeTmpDir(cmd)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -84,6 +85,7 @@ func (RealLauncher) Run(ctx context.Context, stdin []byte, name string, args ...
 
 func (RealLauncher) Start(ctx context.Context, stdin []byte, name string, args ...string) (ManagedCmd, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	applySafeTmpDir(cmd)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -276,8 +278,14 @@ func (p *Paste) Emit(ctx context.Context, text string) (emitErr error) {
 		restoreDelay = 50 * time.Millisecond
 	}
 
+	var skipCleanup bool
+	leaveViaDeferred := p.Clipboard && len(p.CopyCommand) == 0
+
 	defer func() {
-		if p.RestoreSelection || p.Clipboard {
+		if skipCleanup {
+			return
+		}
+		if p.RestoreSelection || leaveViaDeferred {
 			time.Sleep(restoreDelay)
 		}
 
@@ -307,7 +315,7 @@ func (p *Paste) Emit(ctx context.Context, text string) (emitErr error) {
 			}
 			write(selection, data, args...)
 		}
-		if p.Clipboard {
+		if leaveViaDeferred {
 			if clipTakenOver {
 				log.Info("output: leaving the transcript skipped; CLIPBOARD was taken over by a newer copy")
 			} else {
@@ -331,6 +339,7 @@ func (p *Paste) Emit(ctx context.Context, text string) (emitErr error) {
 
 	wtypeArgs, err := ChordToWtypeArgs(p.Chord)
 	if err != nil {
+		skipCleanup = true
 		return fmt.Errorf("output: invalid paste chord %q: %w", p.Chord, err)
 	}
 
@@ -338,6 +347,7 @@ func (p *Paste) Emit(ctx context.Context, text string) (emitErr error) {
 		cmdName := p.CopyCommand[0]
 		cmdArgs := p.CopyCommand[1:]
 		if _, err := p.Launcher.Run(ctx, []byte(text), cmdName, cmdArgs...); err != nil {
+			skipCleanup = true
 			return fmt.Errorf("output: custom copy command failed: %w", err)
 		}
 		if _, err := p.Launcher.Run(ctx, nil, "wtype", wtypeArgs...); err != nil {

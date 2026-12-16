@@ -831,3 +831,57 @@ func TestPasteRestorePrimaryEmpty(t *testing.T) {
 		t.Fatalf("only known-empty PRIMARY should be cleared: %v", writes)
 	}
 }
+
+func TestPasteCustomCopyCommandLeaveTranscriptDoesNotDuplicateWlCopy(t *testing.T) {
+	l := newMockLauncher()
+	p := NewPaste(nil)
+	p.Launcher = l
+	p.Clipboard = true
+	p.RestoreSelection = false
+	p.RestoreDelay = time.Millisecond
+	p.CopyCommand = []string{"wl-copy", "--type", "text/plain;charset=utf-8"}
+
+	if err := p.Emit(context.Background(), "hello world"); err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+
+	var copyRuns int
+	for _, r := range l.runs {
+		if len(r) > 0 && r[0] == "wl-copy" {
+			copyRuns++
+		}
+	}
+	if copyRuns != 1 {
+		t.Fatalf("wl-copy ran %d times, want 1 (runs=%v)", copyRuns, l.runs)
+	}
+}
+
+func TestPasteCustomCopyCommandFailureSkipsDeferredCleanup(t *testing.T) {
+	l := newMockLauncher()
+	copyBoom := errors.New("exit status 1")
+	l.runErrors["wl-copy --type"] = copyBoom
+	p := NewPaste(nil)
+	p.Launcher = l
+	p.Clipboard = true
+	p.RestoreSelection = false
+	p.RestoreDelay = time.Millisecond
+	p.CopyCommand = []string{"wl-copy", "--type", "text/plain;charset=utf-8"}
+
+	err := p.Emit(context.Background(), "hello world")
+	if !errors.Is(err, copyBoom) {
+		t.Fatalf("Emit err = %v, want %v", err, copyBoom)
+	}
+	if strings.Contains(err.Error(), "restore CLIPBOARD") {
+		t.Fatalf("Emit should not report redundant deferred cleanup error: %v", err)
+	}
+
+	var copyRuns int
+	for _, r := range l.runs {
+		if len(r) > 0 && r[0] == "wl-copy" {
+			copyRuns++
+		}
+	}
+	if copyRuns != 1 {
+		t.Fatalf("wl-copy ran %d times, want 1 (runs=%v)", copyRuns, l.runs)
+	}
+}

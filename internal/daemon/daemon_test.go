@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -808,6 +809,89 @@ func TestTranscriptRecordedEvenWhenOutputFails(t *testing.T) {
 	if len(got) != 1 || got[0].Text != "lost text" {
 		t.Fatalf("history = %v, want the transcript recorded despite output failure", got)
 	}
+}
+
+func TestOutputFailureShowsErrorOverlay(t *testing.T) {
+	t.Run("with history saved", func(t *testing.T) {
+		dir := t.TempDir()
+		store := &history.Store{Path: filepath.Join(dir, "history.jsonl")}
+		ov := &overlay.Noop{}
+		d, sock := newTestDaemon(t, func(c *Config) {
+			c.History = store
+			c.Overlay = ov
+			c.ErrorDuration = 30 * time.Millisecond
+			c.Output = &output.Mock{Err: errors.New("wl-copy failed")}
+			c.Transcriber = &speech.Mock{Text: "lost text"}
+		})
+		stop := runDaemon(t, d)
+		defer stop()
+
+		sendWithRetry(t, sock, "toggle")
+		waitForState(t, sock, "recording")
+		sendWithRetry(t, sock, "toggle")
+		waitForState(t, sock, "idle")
+
+		hasError := false
+		for _, v := range ov.Calls() {
+			if v == overlay.Error {
+				hasError = true
+				break
+			}
+		}
+		if !hasError {
+			t.Fatalf("expected overlay to show Error on output failure, got calls: %v", ov.Calls())
+		}
+		hasMsg := false
+		for _, txt := range ov.Texts() {
+			if strings.Contains(txt, "Output failed") && strings.Contains(txt, "mavor history") {
+				hasMsg = true
+				break
+			}
+		}
+		if !hasMsg {
+			t.Fatalf("expected overlay text mentioning output failure and mavor history, got: %v", ov.Texts())
+		}
+
+		// Error pill must auto-clear to Hidden after ErrorDuration.
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			calls := ov.Calls()
+			if len(calls) > 0 && calls[len(calls)-1] == overlay.Hidden {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("overlay did not clear to Hidden after errorDuration; calls = %v", ov.Calls())
+	})
+
+	t.Run("without history", func(t *testing.T) {
+		ov := &overlay.Noop{}
+		d, sock := newTestDaemon(t, func(c *Config) {
+			c.History = nil
+			c.Overlay = ov
+			c.ErrorDuration = 30 * time.Millisecond
+			c.Output = &output.Mock{Err: errors.New("wl-copy failed")}
+			c.Transcriber = &speech.Mock{Text: "lost text"}
+		})
+		stop := runDaemon(t, d)
+		defer stop()
+
+		sendWithRetry(t, sock, "toggle")
+		waitForState(t, sock, "recording")
+		sendWithRetry(t, sock, "toggle")
+		waitForState(t, sock, "idle")
+
+		hasMsg := false
+		for _, txt := range ov.Texts() {
+			if strings.Contains(txt, "Output failed: wl-copy failed") {
+				hasMsg = true
+				break
+			}
+		}
+		if !hasMsg {
+			t.Fatalf("expected overlay text with error detail, got: %v", ov.Texts())
+		}
+	})
 }
 
 // Whisper decodes near-silence to a non-speech annotation rather than to

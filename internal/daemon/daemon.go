@@ -900,7 +900,7 @@ func (d *Daemon) decodeWorker(ctx context.Context) {
 func (d *Daemon) runDispatcher(ctx context.Context) {
 	for {
 		if id, out, ok := d.dispatcher.pop(); ok {
-			d.emitOutcome(ctx, out)
+			d.emitOutcome(ctx, id, out)
 			d.machine.Finish(id)
 			if out.keepError {
 				d.scheduleRerender(ctx, d.errorDuration)
@@ -917,30 +917,41 @@ func (d *Daemon) runDispatcher(ctx context.Context) {
 	}
 }
 
-func (d *Daemon) emitOutcome(ctx context.Context, out *dispatchOutcome) {
+func (d *Daemon) emitOutcome(ctx context.Context, cycleID uint64, out *dispatchOutcome) {
 	if out.text == "" {
 		return
 	}
 	// Record before typing: a failed or mis-targeted emit is exactly when the
 	// user needs the transcript back, so it must already be on disk — and in the
 	// same order as Emit, so history and what was typed agree.
+	historySaved := false
 	if d.history != nil {
 		if err := d.history.Append(history.Entry{Text: out.text, At: time.Now(), Source: out.source, Model: out.model, Warning: out.warning}); err != nil {
 			d.logger.Warn("history: append failed", "err", err)
+		} else {
+			historySaved = true
 		}
 	}
 	d.logger.Info("pipeline: dispatching output")
 	emitStart := time.Now()
+	warning := out.warning
 	if err := d.output.Emit(ctx, out.text); err != nil {
-		// We still complete the FSM transition; the user already heard
-		// themselves and clipboard fallback may have worked.
+		// We still complete the FSM transition so the daemon never wedges,
+		// but surface the failure on the overlay instead of hiding silently.
 		d.logger.Warn("pipeline: output dispatch reported error (continuing)", "err", err)
+		msg := "Output failed: " + err.Error()
+		if historySaved {
+			msg = "Output failed — saved in mavor history"
+		}
+		d.showCycleDiagnostic(overlay.Error, cycleID, msg)
+		out.keepError = true
+		warning = msg
 	} else {
 		d.logger.Info("pipeline: output dispatch ok")
 	}
 	d.provenanceMu.Lock()
 	d.source = out.source
-	d.warning = out.warning
+	d.warning = warning
 	d.provenanceMu.Unlock()
 	if out.warning != "" {
 		d.retainWarning(ctx)

@@ -29,6 +29,7 @@ type Runner func(ctx context.Context, name string, args []string, stdin []byte) 
 // DefaultRunner shells out via os/exec.
 func DefaultRunner(ctx context.Context, name string, args []string, stdin []byte) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	applySafeTmpDir(cmd)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
