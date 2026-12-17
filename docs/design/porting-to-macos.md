@@ -13,7 +13,7 @@ vantage:
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-17. Audited against `273ebc9`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-17. Audited against `e74fdbe`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-17 against `273ebc9`, in this container, with the Go toolchain
+Verified 2026-12-17 against `e74fdbe`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Three files block the build: two in `internal/wayland` and one in `internal/output`
@@ -140,7 +140,7 @@ implementation behind it at the same time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-17 against
-`273ebc9`:
+`e74fdbe`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
@@ -192,8 +192,8 @@ these changes program behavior rather than build inputs.
 | 4 | [`internal/config/config.go#L789-L819`](../../internal/config/config.go#L789-L819) | physical-core count read from `/sys/devices/system/cpu/cpu*/topology/core_id` | `sysctl hw.perflevel0.physicalcpu` — and on Apple Silicon this is a *behavior* change, not a portability nicety ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | 5 | [`internal/config/config.go#L844-L866`](../../internal/config/config.go#L844-L866) and [`internal/ipc/ipc.go#L76`](../../internal/ipc/ipc.go#L76) | socket lands in `$XDG_RUNTIME_DIR`, else `/tmp/mavor-<uid>` — **and nothing creates that directory** | macOS never sets `XDG_RUNTIME_DIR`, so the first `mavor daemon` on a Mac fails in `net.Listen` on a missing directory. The fix is `$TMPDIR` (per-user on macOS) created `0700`, because `/tmp` is shared and the socket accepts dictation commands and returns transcripts |
 | 6 | [`cmd/mavor/gpu.go#L108-L166`](../../cmd/mavor/gpu.go#L108-L166) | falls back to parsing **`ldd`** output for `whisper`, `llama`, and `crispasr`, against markers for `cuda`/`vulkan`/`rocm`/`sycl` | `otool -L` and a `metal` marker (or relying on runtime `load_backend:` output) — with no metal entry, `doctor` on a Metal build reports no GPU |
-| 7 | [`cmd/mavor/doctor.go#L78-L80`](../../cmd/mavor/doctor.go#L78-L80), [`#L287-L295`](../../cmd/mavor/doctor.go#L287-L295), [`#L369-L410`](../../cmd/mavor/doctor.go#L369-L410) | checks `WAYLAND_DISPLAY`, `parec`, `wtype`, `wl-copy`; `--fix` shells `pacman`/`apt`/`dnf` under `sudo` | a wholly different check list — the permission states in [§5.1](#51-permission-states-and-the-failure-path-for-each) are what a macOS `doctor` is *for* — and never runs `sudo` |
-| 8 | [`cmd/mavor-bench/worker.go#L142`](../../cmd/mavor-bench/worker.go#L142) and [`cmd/mavor-bench/engines.go#L193`](../../cmd/mavor-bench/engines.go#L193) | `peakKB = int64(ru.Maxrss)` | `Maxrss` is **kilobytes on Linux and bytes on Darwin**. Every peak-memory number in a macOS benchmark run would be 1024× too large, silently, in a generated report. [`cmd/mavor-bench/machine.go#L57-L105`](../../cmd/mavor-bench/machine.go#L57-L105) reads `/proc/loadavg`, `/proc/cpuinfo`, and `/proc/meminfo` and already degrades to empty |
+| 7 | [`cmd/mavor/doctor.go#L77-L81`](../../cmd/mavor/doctor.go#L77-L81), [`#L117-L192`](../../cmd/mavor/doctor.go#L117-L192), [`#L287-L306`](../../cmd/mavor/doctor.go#L287-L306), [`#L369-L415`](../../cmd/mavor/doctor.go#L369-L415) | `doctor` checks `WAYLAND_DISPLAY`, `parec`, `wtype`, `wl-copy`/`wl-paste`, and `xclip`; `setup` and `--fix` detect Linux distros, shell `pacman`/`apt`/`dnf` under `sudo`, install a `systemctl` unit, and print sway keybind instructions | a wholly different check list — the permission states in [§5.1](#51-permission-states-and-the-failure-path-for-each) are what a macOS `doctor` and `setup` are *for* — never runs `sudo` or Linux package managers, and prints macOS launch/hotkey steps |
+| 8 | [`cmd/mavor-bench/worker.go#L142`](../../cmd/mavor-bench/worker.go#L142), [`cmd/mavor-bench/engines.go#L193`](../../cmd/mavor-bench/engines.go#L193), and [`cmd/mavor-bench/mem.go#L95-L115`](../../cmd/mavor-bench/mem.go#L95-L115) | `peakKB = int64(ru.Maxrss)`, plus `/proc/<pid>/status` (`VmHWM`) and `/proc/<pid>/fdinfo` (VRAM) for in-process peak memory | `Maxrss` is **kilobytes on Linux and bytes on Darwin**, so every subprocess peak-memory number in a macOS benchmark run would be 1024× too large silently, while in-process `VmHWM`/VRAM silently read as zero without a macOS reader or explicit absence reporting. [`cmd/mavor-bench/machine.go#L57-L105`](../../cmd/mavor-bench/machine.go#L57-L105), [`internal/perf/perf.go`](../../internal/perf/perf.go), and [`internal/speech/gpuresidency.go`](../../internal/speech/gpuresidency.go) read `/proc` and `/sys` and already degrade cleanly to empty / `ResidencyUnknown` |
 | 9 | [`cmd/mavor/build_tags.go#L6-L8`](../../cmd/mavor/build_tags.go#L6-L8) and [`cmd/mavor/version.go#L16`](../../cmd/mavor/version.go#L16) | `defaultBuildTags()` hardcodes `"wayland,layer-shell,cgo"` for `mavor --version` and daemon startup logs | platform-selected build-tag string (`"appkit,cgo"` on darwin) so version output and startup logs do not claim a Wayland backend |
 
 Number 8 is the shape of this whole category: nothing crashes, nothing is
@@ -546,14 +546,19 @@ in [§5](#5-behavior-the-implementation-must-get-right)):
 - **Ducking.** Local `[ducking]` gets `NoopDucker` and warns when enabled in
   config rather than silently doing nothing; network `[ducking.osc]`
   (`OSCDucker`) works unchanged over UDP.
-- **`doctor`.** A macOS check list, dominated by permissions
-  ([§5.1](#51-permission-states-and-the-failure-path-for-each)).
+- **`doctor` and `setup`.** A macOS check list dominated by permissions
+  ([§5.1](#51-permission-states-and-the-failure-path-for-each)); `mavor setup`
+  skips Linux distro package installation and `systemctl`, prompts for
+  Microphone and `PostEvent` grants, pulls configured models, and prints macOS
+  launch/hotkey steps instead of sway instructions.
 - **GPU probe.** `otool -L` plus a `metal` marker, or — better — lean entirely
   on the `load_backend:` lines whisper.cpp prints at startup, which
   [`cmd/mavor/gpu.go`](../../cmd/mavor/gpu.go) already calls "the authoritative
   signal" and which is platform-free.
-- **Benchmark harness.** `Maxrss` unit conversion by platform, and machine
-  facts from `sysctl` instead of `/proc`.
+- **Benchmark harness.** `Maxrss` unit conversion by platform, in-process
+  peak-memory/VRAM reporting (native macOS reader or explicit absence rather
+  than silent zero from `/proc`), and machine facts from `sysctl` instead of
+  `/proc`.
 - **Build identity.** `defaultBuildTags()` in
   [`cmd/mavor/build_tags.go#L6-L8`](../../cmd/mavor/build_tags.go#L6-L8) selects
   `"appkit,cgo"` on darwin so `mavor --version` and daemon startup logs report
@@ -753,8 +758,8 @@ wrong:
 - **Nothing outside `~/Library/…` and `$TMPDIR` is written**, and no
   transcript ever leaves the machine — the outbound-request rule in
   [`../../AGENTS.md`](../../AGENTS.md) is unchanged by this port.
-- **No `sudo`.** `doctor --fix` on macOS installs nothing with elevated
-  privileges; it prints what to run.
+- **No `sudo`.** Neither `mavor setup` nor `mavor doctor --fix` installs
+  anything with elevated privileges on macOS; they print what to run.
 - **`tccutil`, SIP-disabling workarounds and TCC database edits are never
   suggested by mavor**, in code or in documentation. They are how the yabai
   thread works around
@@ -1129,7 +1134,7 @@ re-checkable.
 - **Changing the Linux backend.** Every platform-selected function this port
   introduces keeps the current Linux behavior byte for byte; a refactor that
   changes what Linux does is a different commit with a different justification.
-- **Making `mavor doctor --fix` install anything on macOS.**
+- **Making `mavor setup` or `mavor doctor --fix` install anything with `sudo` on macOS.**
 
 ---
 
