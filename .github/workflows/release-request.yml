@@ -1,0 +1,194 @@
+# Dispatched only from main. Validates the frozen SHA before any target code
+# runs, builds target preparation in a read-only job, and only then creates
+# the immutable annotated tag and dispatches release.yml.
+name: Release request
+run-name: Release request v${{ inputs.version }} @ ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Unreserved release version (X.Y.Z or X.Y.Z-pre; do not include v)"
+        required: true
+        type: string
+      sha:
+        description: "Exact full commit SHA to release; never replaced with latest main"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-request-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  eligibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate trusted source, immutable input, main ancestry, tag state, and regular CI
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != branch ] || [ "$GITHUB_REF_NAME" != main ]; then
+            echo "::error::Release orchestration must run from main."
+            exit 1
+          fi
+          checkout=$(git rev-parse HEAD)
+          if [ "$checkout" != "$WORKFLOW_SHA" ]; then
+            echo "::error::Trusted workflow checkout $checkout does not match workflow SHA $WORKFLOW_SHA."
+            exit 1
+          fi
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
+            echo "::error::Reruns are refused; inspect the original run read-only with the owner."
+            exit 1
+          fi
+          if ! printf '%s\n' "$RELEASE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release version '$RELEASE_VERSION' (want X.Y.Z or X.Y.Z-pre)."
+            exit 1
+          fi
+          if ! printf '%s\n' "$RELEASE_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Invalid release SHA '$RELEASE_SHA'."
+            exit 1
+          fi
+          git fetch --quiet --no-tags origin main
+          if ! git merge-base --is-ancestor "$RELEASE_SHA" FETCH_HEAD; then
+            echo "::error::Target $RELEASE_SHA is not contained in origin/main."
+            exit 1
+          fi
+          tag="v${RELEASE_VERSION}"
+          refs=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          if [ -n "$refs" ]; then
+            tag_object=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }')
+            peeled=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }')
+            if [ -z "$tag_object" ] || [ "$peeled" != "$RELEASE_SHA" ]; then
+              echo "::error::${tag} is already reserved at another commit (${peeled:-$tag_object})."
+              exit 1
+            fi
+            echo "${tag} already exists as an annotated tag at ${RELEASE_SHA}; allowing tag-only resume check."
+          fi
+          go run ./tools/release-gate --repo "$GITHUB_REPOSITORY" --sha "$RELEASE_SHA" --timeout 60m --poll-interval 15s --dispatch-on-missing
+
+  prepare-target:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: target/go.mod
+          cache: true
+
+      - name: Validate CHANGELOG section and target build without publication credentials
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          cd target
+          v="$(sh scripts/release-version.sh)"
+          if [ "$v" != "$RELEASE_VERSION" ]; then
+            echo "::error::target/CHANGELOG.md newest dated section is '$v', expected '$RELEASE_VERSION'."
+            exit 1
+          fi
+          sh scripts/changelog-section.sh "$RELEASE_VERSION" >/dev/null
+          go build -trimpath -ldflags "-s -w -X main.Version=${RELEASE_VERSION}" -o /dev/null ./cmd/mavor
+
+  tag-and-release:
+    needs: [eligibility, prepare-target]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Refuse rerun before creating tags or dispatching release
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::Reruns are refused; inspect partial state read-only with the owner."
+          exit 1
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Re-verify CI proof, create immutable tag if absent, and dispatch release.yml
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+          REQUEST_RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          go run ./tools/release-gate --repo "$GITHUB_REPOSITORY" --sha "$RELEASE_SHA" --timeout 15m --poll-interval 15s
+          git fetch --quiet --tags origin main
+          if ! git merge-base --is-ancestor "$RELEASE_SHA" origin/main; then
+            echo "::error::Target $RELEASE_SHA is no longer contained in origin/main."
+            exit 1
+          fi
+          tag="v${RELEASE_VERSION}"
+          refs=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          if [ -z "$refs" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "mavor ${RELEASE_VERSION} (release-request ${REQUEST_RUN_ID})" "$RELEASE_SHA"
+            git push origin "refs/tags/${tag}"
+          else
+            peeled=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }')
+            if [ "$peeled" != "$RELEASE_SHA" ]; then
+              echo "::error::${tag} resolves to ${peeled}, not ${RELEASE_SHA}."
+              exit 1
+            fi
+          fi
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f "version=${RELEASE_VERSION}" \
+            -f "sha=${RELEASE_SHA}" \
+            -f "request_run_id=${REQUEST_RUN_ID}"

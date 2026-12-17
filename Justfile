@@ -52,6 +52,7 @@ check: format lint lint-tagged test
 
 # Quality gate (CI and pre-commit) — read-only validation.
 check-ci: lint-ci lint-tagged test
+    sh scripts/test-changelog-section.sh
 
 # Type-check the build-tagged suites.
 #
@@ -402,32 +403,68 @@ crisp-gpu-build version="v0.8.57":
     install -m 0755 "$src/build-vulkan/bin/crispasr" "${HOME}/.local/bin/crispasr"
     echo "built and installed ${HOME}/.local/bin/crispasr"
 
-# Cut a release: verify, tag, push. release.yml takes it from there.
-release version:
+# Request a release of CHANGELOG.md's newest dated section, for this exact commit.
+# Takes no version argument: renames [Unreleased] -> [X.Y.Z] - YYYY-MM-DD in CHANGELOG.md,
+# commits, pushes to main, and runs `just release`. See docs/reference/release-process.md.
+release *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    # This recipe exists so `oss-release` takes its delegated path. Without it
-    # the script falls back to tagging HEAD *and* running `gh release create`,
-    # and since release.yml also triggers on the tag push, both race to create
-    # the same release. Whichever loses fails with "a release with the same tag
-    # name already exists" — which is how v0.1.0 published carrying no assets.
-    #
-    # Nothing generated has to ride in the tag: there is no embedded bundle,
-    # so the tag is plain HEAD and goreleaser builds from it. The shared
-    # objects the cgo build needs come out of the Go module cache at release
-    # time, not out of the repo.
+    if [ -n {{ quote(args) }} ]; then
+        if v="$(sh scripts/release-version.sh 2>/dev/null)"; then
+            echo "✗ 'just release' takes no version; it releases $v from CHANGELOG.md — run 'just release' with no argument." >&2
+        else
+            echo "✗ 'just release' takes no version; it reads it from CHANGELOG.md's newest dated section — run 'just release' with no argument." >&2
+        fi
+        exit 2
+    fi
+    if ! v="$(sh scripts/release-version.sh)"; then
+        echo "  No release request was sent." >&2
+        exit 1
+    fi
+    echo "Releasing v$v, CHANGELOG.md's newest dated section."
     if [ -n "$(git status --porcelain)" ]; then
-        echo "working tree is dirty — commit or stash first" >&2
+        echo "✗ the working tree is dirty — commit or stash first. No release request was sent." >&2
+        git status --short >&2
         exit 1
     fi
-    if git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null; then
-        echo "tag v{{version}} already exists — pick another version" >&2
+    sha="$(git rev-parse HEAD)"
+    if ! git fetch --quiet --prune origin main; then
+        echo "✗ could not refresh origin/main — restore connectivity and retry. No release request was sent." >&2
         exit 1
     fi
-    just check-ci
-    git tag "v{{version}}"
-    git push origin "v{{version}}"
-    echo "pushed v{{version}} — release.yml takes it from here"
+    if ! git merge-base --is-ancestor "$sha" FETCH_HEAD; then
+        echo "✗ HEAD ($sha) is not contained in origin/main — push/merge this exact commit first." >&2
+        echo "  No release request was sent and no newer main commit will be substituted." >&2
+        exit 1
+    fi
+    if ! refs="$(git ls-remote origin "refs/tags/v$v" "refs/tags/v$v^{}")"; then
+        echo "✗ could not ask origin whether v$v is already tagged — restore connectivity and retry. No release request was sent." >&2
+        exit 1
+    fi
+    if [ -n "$refs" ]; then
+        tagged="$(printf '%s\n' "$refs" | awk -v peeled="refs/tags/v$v^{}" '$2 == peeled { print $1 }')"
+        [ -n "$tagged" ] || tagged="$(printf '%s\n' "$refs" | awk 'NR == 1 { print $1 }')"
+        if [ "$tagged" = "$sha" ]; then
+            echo "v$v is already tagged at HEAD; requesting it again, which only a tag-only release can resume (docs/reference/release-process.md)."
+        elif [ "$(sh scripts/release-version.sh --unreleased)" = content ]; then
+            echo "✗ v$v, CHANGELOG.md's newest dated section, is already tagged at $tagged, and [Unreleased] holds the changes since — rename '## [Unreleased]' to '## [X.Y.Z] - $(date -u +%Y-%m-%d)' for the next version, commit, and run 'just release' again. No release request was sent." >&2
+            exit 1
+        else
+            echo "✗ v$v, CHANGELOG.md's newest dated section, is already tagged at $tagged, and nothing is under [Unreleased] — there is nothing new to release. No release request was sent." >&2
+            exit 1
+        fi
+    fi
+    if ! sh scripts/changelog-section.sh "$v" >/dev/null; then
+        echo "✗ CHANGELOG.md has no usable section for $v — write and commit it, then retry. No release request was sent." >&2
+        exit 1
+    fi
+    repo="$(sh scripts/github-repo-of.sh)"
+    if ! gh workflow run release-request.yml ${repo:+--repo "$repo"} --ref main -f "version=$v" -f "sha=$sha"; then
+        echo "✗ could not submit the release request — check gh authentication and Actions permissions, then retry. No tag was created by this command." >&2
+        exit 1
+    fi
+    echo "Release request submitted for v$v at $sha."
+    echo "Inspect Actions: gh run list ${repo:+--repo "$repo" }--workflow release-request.yml --limit 5"
 
 # Download a whisper model into the cache (no-op if already present). `name` is
 # a catalog name such as whisper-base.en. The file keeps the name upstream

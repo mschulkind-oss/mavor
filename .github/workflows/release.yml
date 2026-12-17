@@ -1,20 +1,87 @@
 name: Release
+run-name: Release v${{ inputs.version }} @ ${{ inputs.sha }} (req ${{ inputs.request_run_id }})
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without v prefix)"
+        required: true
+        type: string
+      sha:
+        description: "Exact full commit SHA tagged for this release"
+        required: true
+        type: string
+      request_run_id:
+        description: "Originating release-request.yml run ID"
+        required: true
+        type: string
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
 
 jobs:
-  goreleaser:
+  eligibility:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
+      - name: Refuse rerun before publication
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::Publication reruns are refused; inspect partial state read-only with the owner."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
+          ref: refs/tags/v${{ inputs.version }}
           fetch-depth: 0
+
+      - name: Verify immutable tag resolves to requested SHA and validate CHANGELOG section
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse "refs/tags/v${RELEASE_VERSION}^{commit}")
+          if [ "$actual" != "$RELEASE_SHA" ]; then
+            echo "::error::Tag v${RELEASE_VERSION} resolves to ${actual}, expected ${RELEASE_SHA}."
+            exit 1
+          fi
+          sh scripts/changelog-section.sh "$RELEASE_VERSION" >/dev/null
+
+  goreleaser:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Refuse rerun before publication
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::Publication reruns are refused; inspect partial state read-only with the owner."
+          exit 1
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
+
+      - name: Render tag-pinned release notes
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/blob/v${RELEASE_VERSION}"
+          git show "${RELEASE_SHA}:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          sh scripts/changelog-section.sh --link-base "$base" --unwrap "$RELEASE_VERSION" "$RUNNER_TEMP/CHANGELOG.md" > "$RUNNER_TEMP/release-notes.md"
 
       - uses: actions/setup-go@v7
         with:
@@ -23,8 +90,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean --release-notes ${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-

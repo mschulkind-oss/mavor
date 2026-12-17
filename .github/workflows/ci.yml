@@ -4,12 +4,46 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA on main to verify"
+        required: true
+        type: string
+
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI release {0}', inputs.sha) || format('CI ({0})', github.ref_name) }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('CI-release-{0}', inputs.sha) || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate dispatched release SHA
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! printf '%s\n' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::the sha input must be a full lowercase commit SHA, got '${SHA}'"
+            exit 1
+          fi
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || '' }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
+      - name: Verify dispatched SHA is on main
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          git fetch --quiet --no-tags origin main
+          git merge-base --is-ancestor "$SHA" FETCH_HEAD
 
       - uses: jdx/mise-action@v5
         with:
@@ -38,7 +72,26 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate dispatched release SHA
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! printf '%s\n' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::the sha input must be a full lowercase commit SHA, got '${SHA}'"
+            exit 1
+          fi
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || '' }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
+      - name: Verify dispatched SHA is on main
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          git fetch --quiet --no-tags origin main
+          git merge-base --is-ancestor "$SHA" FETCH_HEAD
 
       - uses: jdx/mise-action@v5
         with:
