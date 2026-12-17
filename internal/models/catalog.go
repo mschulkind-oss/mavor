@@ -73,10 +73,11 @@ type KnownModel struct {
 	// benchmark exists, MeasuredRTF carries it.
 	Speed string
 
-	// MeasuredRTF is the real-time factor from docs/reports/, or 0 when the
-	// model has not been benchmarked. Below 1.0 is faster than real time.
-	// Measured with whisper-cli at 4 threads on a 12-core x86_64 CPU against
-	// 20 s of speech, so treat it as one machine's number, not a spec.
+	// MeasuredRTF is the real-time factor from docs/reports/model-benchmarks.md,
+	// or 0 when the model has not been benchmarked. Below 1.0 is faster than
+	// real time. Measured on CPU (`whisper-cli / cpu (stock)` and
+	// `sherpa / cpu`) at 6 threads on a 12-core x86_64 CPU against 20 s of
+	// speech, so treat it as one machine's number, not a spec.
 	MeasuredRTF float64
 
 	// Vocabulary describes what vocabulary biasing this model supports
@@ -110,6 +111,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 77691713,
 		Languages:    "multi (99)",
 		Speed:        "very fast",
+		MeasuredRTF:  0.047,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -122,7 +124,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 77704715,
 		Languages:    "en",
 		Speed:        "very fast",
-		MeasuredRTF:  0.061,
+		MeasuredRTF:  0.051,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -135,6 +137,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 147951465,
 		Languages:    "multi (99)",
 		Speed:        "fast",
+		MeasuredRTF:  0.099,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -147,7 +150,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 147964211,
 		Languages:    "en",
 		Speed:        "fast",
-		MeasuredRTF:  0.136,
+		MeasuredRTF:  0.093,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -160,6 +163,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 487601967,
 		Languages:    "multi (99)",
 		Speed:        "moderate",
+		MeasuredRTF:  0.243,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -172,6 +176,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 487614201,
 		Languages:    "en",
 		Speed:        "moderate",
+		MeasuredRTF:  0.312,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -184,6 +189,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1533763059,
 		Languages:    "multi (99)",
 		Speed:        "slow",
+		MeasuredRTF:  0.948,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -196,6 +202,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1533774781,
 		Languages:    "en",
 		Speed:        "slow",
+		MeasuredRTF:  0.679,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -208,6 +215,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 3095033483,
 		Languages:    "multi (99)",
 		Speed:        "very slow",
+		MeasuredRTF:  1.199,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -220,7 +228,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1624555275,
 		Languages:    "multi (99)",
 		Speed:        "slow",
-		MeasuredRTF:  1.519,
+		MeasuredRTF:  0.785,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 	{
@@ -233,6 +241,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1519521155,
 		Languages:    "en",
 		Speed:        "slow",
+		MeasuredRTF:  0.783,
 		Vocabulary:   "initial prompt — the [vocabulary] table becomes whisper's --prompt, capped at 224 tokens",
 	},
 
@@ -253,6 +262,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "fast",
+		MeasuredRTF:  0.415,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -266,6 +276,7 @@ var Catalog = []KnownModel{
 		Languages:    "multi (25)",
 		Transducer:   true,
 		Speed:        "moderate",
+		MeasuredRTF:  0.275,
 		Vocabulary:   "hotwords supported (transducer)",
 	},
 	{
@@ -282,6 +293,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "moderate",
+		MeasuredRTF:  0.264,
 		Vocabulary:   "hotwords supported (transducer)",
 	},
 	{
@@ -332,6 +344,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "moderate",
+		MeasuredRTF:  0.316,
 		Vocabulary:   "hotwords supported (transducer)",
 	},
 	{
@@ -358,6 +371,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "very slow",
+		MeasuredRTF:  5.070,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -370,6 +384,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 610719312,
 		Languages:    "en",
 		Speed:        "moderate",
+		MeasuredRTF:  0.111,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -381,6 +396,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1144946025,
 		Languages:    "multi (25)",
 		Speed:        "slow",
+		MeasuredRTF:  0.602,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -392,6 +408,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 153692328,
 		Languages:    "en, es, de, fr",
 		Speed:        "moderate",
+		MeasuredRTF:  0.165,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 
@@ -415,6 +432,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "slow",
+		MeasuredRTF:  1.409,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -428,6 +446,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "moderate",
+		MeasuredRTF:  0.395,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -449,6 +468,7 @@ var Catalog = []KnownModel{
 		Languages:    "multi (35)",
 		Transducer:   true,
 		Speed:        "moderate",
+		MeasuredRTF:  0.313,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -471,6 +491,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1699791751,
 		Languages:    "multi (14)",
 		Speed:        "slow",
+		MeasuredRTF:  0.479,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -554,6 +575,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 107600538,
 		Languages:    "en",
 		Speed:        "very fast",
+		MeasuredRTF:  0.069,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -565,6 +587,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 250807309,
 		Languages:    "en",
 		Speed:        "fast",
+		MeasuredRTF:  0.096,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -618,6 +641,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 1047870769,
 		Languages:    "zh, en, ja, ko, yue",
 		Speed:        "moderate",
+		MeasuredRTF:  0.107,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 	{
@@ -629,6 +653,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 996591364,
 		Languages:    "zh",
 		Speed:        "moderate",
+		MeasuredRTF:  0.154,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 
@@ -643,6 +668,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "fast",
+		MeasuredRTF:  0.210,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -656,6 +682,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "fast",
+		MeasuredRTF:  0.065,
 		Vocabulary:   "hotwords supported (transducer)",
 		Streaming:    true,
 	},
@@ -669,6 +696,7 @@ var Catalog = []KnownModel{
 		Languages:    "en",
 		Transducer:   true,
 		Speed:        "fast",
+		MeasuredRTF:  0.112,
 		Vocabulary:   "hotwords supported (transducer)",
 	},
 	{
@@ -680,6 +708,7 @@ var Catalog = []KnownModel{
 		DownloadSize: 383165059,
 		Languages:    "en",
 		Speed:        "fast",
+		MeasuredRTF:  0.073,
 		Vocabulary:   "none — sherpa-onnx biasing needs a transducer",
 	},
 

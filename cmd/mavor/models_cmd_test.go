@@ -768,6 +768,15 @@ func TestVerboseDistinguishesMeasuredFromEstimatedSpeed(t *testing.T) {
 	if !strings.Contains(strings.ToLower(out), "relative") {
 		t.Error("verbose listing must say the speed tiers are relative, not measured")
 	}
+	for _, want := range []string{
+		"measured RTF 0.093 (10.8x real time)",
+		"measured RTF 0.065 (15.4x real time)",
+		"(relative tier, not measured)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("verbose listing missing %q", want)
+		}
+	}
 
 	var measured int
 	for _, m := range models.Catalog {

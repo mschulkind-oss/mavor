@@ -657,9 +657,10 @@ quality or speed guarantee. Selected reports configuration, not actual cycle
 execution: failed live work can replay the complete recording after stop.
 
 speed is a relative tier across this catalog, estimated from architecture and
-parameter count — not a measurement. The few figures marked "measured" come
-from docs/reports/: whisper-cli at 4 threads on a 12-core x86_64 CPU over 20s
-of speech. Your numbers will differ; an RTF below 1.0 is faster than real time.
+parameter count — not a measurement. The figures marked "measured" come from
+docs/reports/model-benchmarks.md: CPU runs (whisper-cli / cpu (stock) and
+sherpa / cpu) at 6 threads on a 12-core x86_64 CPU over 20s of speech. Your
+numbers will differ; an RTF below 1.0 is faster than real time.
 
 gpu support depends on the build you are running, not on the model. Run
 ` + "`mavor doctor`" + ` to see what yours can actually use.
