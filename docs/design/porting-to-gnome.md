@@ -4,7 +4,7 @@ author: "Matthew Schulkind"
 date: 2026-12-17
 status: in-review
 stage: DESIGN
-next: "Run the RemoteDesktop persist_mode=2 spike (OQ-GN2), then rule OQ-GN1, OQ-GN3, OQ-GN5, and OQ-GN6"
+next: "Rule OQ-GN1 (and OQ-GN3, OQ-GN5, OQ-GN6 if injection is approved); run the 1-day RemoteDesktop persist_mode=2 spike (OQ-GN2) first if OQ-GN1 is B"
 tags: [gnome, mutter, portability, wayland, virtual-keyboard, portals, libei, input, hotkeys]
 summary: "With the passive XWayland HUD and explicit X11 manual-paste output already shipped, this design evaluates what it would take to add synthetic text injection and push-to-talk hotkeys on GNOME (and KDE)."
 vantage:
@@ -13,7 +13,7 @@ vantage:
 
 # GNOME presentation is solved; synthetic injection and push-to-talk are the real port
 
-**Status:** 2026-12-17. Audited against `1a95d38`. Passive XWayland HUD presentation and explicit X11 copy-only output are built; synthetic text injection and push-to-talk hotkeys remain unbuilt proposals. External GNOME/KDE claims retain their 2026-09-06 check dates.
+**Status:** 2026-12-17. Audited against `77d56ec`. Passive XWayland HUD presentation and explicit X11 copy-only output are built; synthetic text injection and push-to-talk hotkeys remain unbuilt proposals. External GNOME/KDE claims retain their 2026-09-06 check dates.
 
 > **In short.** GNOME already has mavor's live HUD and focus-safe manual paste; the remaining port is **synthetic text injection** (which KDE also needs) and **push-to-talk key release**, and every prompt-free injection path on GNOME carries a structural cost.
 
@@ -25,7 +25,7 @@ vantage:
 
 **Start at [§3.1](#31-injection--the-port-that-actually-matters)** — everything else follows from whether text can be injected without a recurring prompt.
 
-**Needs your ruling:** [OQ-GN1](#OQ-GN1), [OQ-GN2](#OQ-GN2), [OQ-GN3](#OQ-GN3), [OQ-GN5](#OQ-GN5), [OQ-GN6](#OQ-GN6).
+**Needs your ruling:** [OQ-GN1](#OQ-GN1), [OQ-GN3](#OQ-GN3), [OQ-GN5](#OQ-GN5), [OQ-GN6](#OQ-GN6).
 
 **Reads with:** [`gnome-hud.md`](gnome-hud.md) (the shipped passive XWayland HUD), [`gnome-clipboard-design-plan.md`](gnome-clipboard-design-plan.md) (the shipped explicit X11 copy-only workflow), [`output-modes.md`](output-modes.md) (the six shipped output modes), [`wayland-dictation-stack.md`](../research/wayland-dictation-stack.md) (standing research on injection and hotkeys — this doc corrects one of its claims), [`how-mavor-works.md`](../reference/how-mavor-works.md) (the seams as built).
 
@@ -70,7 +70,7 @@ The overlay seam proved itself: [`internal/overlay/paint.go`](../../internal/ove
 ### 2.2 Where the claim still has gaps
 
 - **Gap 1 — Hotkeys are outside the program.** Push-to-talk is compositor config: `bindsym $mod+grave exec mavor start` and `bindsym --release $mod+grave exec mavor stop` ([`README.md#L223`](../../README.md#L223)). GNOME custom shortcuts have no release event, so hold-to-talk requires a new subsystem rather than a new implementation of an existing interface ([§3.2](#32-the-hotkey--where-gnome-is-better-than-sway)).
-- **Gap 2 — `mavor doctor` checks `$PATH` for typing, not compositor capability.** `checkHUD` ([`cmd/mavor/doctor.go#L1077`](../../cmd/mavor/doctor.go#L1077)) already probes XWayland HUD prerequisites on GNOME, and `selectOutput` ([`cmd/mavor/main.go#L404`](../../cmd/mavor/main.go#L404)) keeps explicit `copy-only` ahead of keyboard constructors. However, `checkWayland` ([`cmd/mavor/doctor.go#L520`](../../cmd/mavor/doctor.go#L520)) and `checkWtype` ([`cmd/mavor/doctor.go#L548`](../../cmd/mavor/doctor.go#L548)) still check `$WAYLAND_DISPLAY` and `exec.LookPath("wtype")` without asking the Wayland registry whether `zwp_virtual_keyboard_manager_v1` is advertised. On GNOME or KDE with default `paste-leave-transcript` or `type-only`, `mavor doctor` reports typing green even though injection will fail on every utterance.
+- **Gap 2 — `mavor doctor` checks `$PATH` for typing, not compositor capability.** `checkHUD` ([`cmd/mavor/doctor.go#L1068`](../../cmd/mavor/doctor.go#L1068)) already probes XWayland HUD prerequisites on GNOME, and `selectOutput` ([`cmd/mavor/main.go#L404`](../../cmd/mavor/main.go#L404)) keeps explicit `copy-only` ahead of keyboard constructors. However, `checkWayland` ([`cmd/mavor/doctor.go#L511`](../../cmd/mavor/doctor.go#L511)) and `checkWtype` ([`cmd/mavor/doctor.go#L539`](../../cmd/mavor/doctor.go#L539)) still check `$WAYLAND_DISPLAY` and `exec.LookPath("wtype")` without asking the Wayland registry whether `zwp_virtual_keyboard_manager_v1` is advertised. On GNOME or KDE with default `paste-leave-transcript` or `type-only`, `mavor doctor` reports typing green even though injection will fail on every utterance.
 - **Gap 3 — Only clipboard-only dispatchers have an `Emit` launch deadline.** `Clipboard` ([`internal/output/clipboard.go#L12`](../../internal/output/clipboard.go#L12)) and `X11Clipboard` bound helper startup at 3 seconds, and `emitOutcome` ([`internal/daemon/daemon.go#L938-L948`](../../internal/daemon/daemon.go#L938-L948)) now surfaces `Emit` errors on the HUD (`"Output failed — saved in mavor history"`). Broad `Emit` calls (`Wayland`, `Native`, `Paste`, and any future portal dispatcher) still run on the daemon-lifetime context without a per-emit deadline.
 
 ### 2.3 Linux assumptions that do not break on GNOME
@@ -85,7 +85,7 @@ The overlay seam proved itself: [`internal/overlay/paint.go`](../../internal/ove
 
 ### 2.4 The compositor matrix
 
-External protocol support checked 2026-09-06; mavor behavior verified at `1a95d38`.
+External protocol support checked 2026-09-06; mavor behavior verified at `77d56ec`.
 
 | Compositor | `wlr-layer-shell` | `virtual-keyboard-v1` | mavor today |
 | :--- | :--- | :--- | :--- |
@@ -106,13 +106,13 @@ Five mechanisms exist. The decisive property is **whether the user sees a recurr
 
 | Mechanism | Prompt | Privilege cost | Reaches arbitrary apps | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| `RemoteDesktop` portal + `libei` | **Yes, at least once per session (fragile across lock)** | None | Yes | Standards path; gated on [OQ-GN2](#OQ-GN2) spike |
+| `RemoteDesktop` portal + `libei` | **Yes, at least once per session (fragile across lock)** | None | Yes | Standards path; gated on 1-day GNOME 50 spike ([OQ-GN2](#11-decision-ledger)) |
 | `ydotool` / `uinput` | Never | Root-equivalent, systemwide, unrevocable | Yes | Opt-in escape hatch only; policy call in [OQ-GN3](#OQ-GN3) |
 | GNOME Shell extension + `ClutterVirtualInputDevice` | Once, at install | Full Shell-process trust | Yes | Prompt-free, but adds a JS extension on GNOME's 6-month ABI; [OQ-GN5](#OQ-GN5) |
 | AT-SPI2 `EditableText.InsertText` | Never | None | Only widgets implementing `EditableText` | Unproven coverage; cheap experiment, not a plan |
 | IBus input-method engine | Never after setup | None | Only apps with active text-input | Changes the product (switching IMEs, conflicts with CJK IMEs); rejected |
 
-- **The `RemoteDesktop` portal route.** `org.freedesktop.portal.RemoteDesktop` v2 offers `NotifyKeyboardKeysym` (D-Bus) and `ConnectToEIS` (hands back a [libei](https://gitlab.freedesktop.org/libinput/libei) file descriptor; [portal docs](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html)). Mutter shipped emulated input in 45, with GNOME 46 as the practical baseline. `SelectDevices` accepts `persist_mode=2` (until revoked) and returns a single-use `restore_token` that must be re-saved on every restore ([spec](https://github.com/flatpak/xdg-desktop-portal/blob/main/data/org.freedesktop.portal.RemoteDesktop.xml), [issue 850](https://github.com/flatpak/xdg-desktop-portal/issues/850)). In practice, screen lock invalidates the token, and GNOME maintainers have stated on [discourse](https://discourse.gnome.org/t/persistent-remote-desktop-access-api/19415) that the portal is designed around local per-connection approval rather than unattended persistence ([xdg-desktop-portal-gnome#114](https://gitlab.gnome.org/GNOME/xdg-desktop-portal-gnome/-/issues/114)). No clean test of keyboard-only `persist_mode=2` across daemon restart and screen lock on GNOME 50 was found — that empirical spike is [OQ-GN2](#OQ-GN2). mavor is already unconditionally cgo ([`AGENTS.md`](../../AGENTS.md)), so cgo is not a blocker, though `github.com/bnema/libei-go-bindings` was v0.1.0 (2025-06-15); starting with D-Bus `NotifyKeyboardKeysym` avoids a pre-1.0 dependency until latency demands EIS.
+- **The `RemoteDesktop` portal route.** `org.freedesktop.portal.RemoteDesktop` v2 offers `NotifyKeyboardKeysym` (D-Bus) and `ConnectToEIS` (hands back a [libei](https://gitlab.freedesktop.org/libinput/libei) file descriptor; [portal docs](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html)). Mutter shipped emulated input in 45, with GNOME 46 as the practical baseline. `SelectDevices` accepts `persist_mode=2` (until revoked) and returns a single-use `restore_token` that must be re-saved on every restore ([spec](https://github.com/flatpak/xdg-desktop-portal/blob/main/data/org.freedesktop.portal.RemoteDesktop.xml), [issue 850](https://github.com/flatpak/xdg-desktop-portal/issues/850)). In practice, screen lock invalidates the token, and GNOME maintainers have stated on [discourse](https://discourse.gnome.org/t/persistent-remote-desktop-access-api/19415) that the portal is designed around local per-connection approval rather than unattended persistence ([xdg-desktop-portal-gnome#114](https://gitlab.gnome.org/GNOME/xdg-desktop-portal-gnome/-/issues/114)). No clean test of keyboard-only `persist_mode=2` across daemon restart and screen lock on GNOME 50 was found — running that 1-day empirical spike is mandatory before building or rejecting a portal dispatcher ([OQ-GN2](#11-decision-ledger)). mavor is already unconditionally cgo ([`AGENTS.md`](../../AGENTS.md)), so cgo is not a blocker, though `github.com/bnema/libei-go-bindings` was v0.1.0 (2025-06-15); starting with D-Bus `NotifyKeyboardKeysym` avoids a pre-1.0 dependency until latency demands EIS.
 - **`ydotool` / `uinput`.** Works beneath every compositor via kernel `uinput` and `ydotoold` ([upstream README](https://github.com/ReimuNotMoe/ydotool)). Access requires a udev rule plus `input`-group membership or a loosened daemon socket — any process able to reach it can synthesize arbitrary input systemwide without scoping or revocation. It emits raw evdev scancodes and mis-types on non-US layouts without manual mapping. If supported at all ([OQ-GN3](#OQ-GN3)), it must be an explicit opt-in driver never configured by `mavor setup`.
 - **GNOME Shell extension.** Runs inside the Shell process on Clutter and can inject via `Clutter.Seat.create_virtual_device` without per-session prompts. Because the HUD is already solved in pure Go via XWayland, an extension would exist solely for injection (and optionally release-event hotkeys). The cost is a JavaScript component on GNOME's March/September release cadence ([handbook](https://handbook.gnome.org/release-planning.html)) with no API stability guarantee (GNOME 45 broke every pre-45 extension when moving to ES modules; [shell-dev](https://blogs.gnome.org/shell-dev/2023/09/02/extensions-in-gnome-45/)) and Shell review rules forbidding binary spawning.
 - **AT-SPI2 & IBus.** AT-SPI2 `EditableText.InsertText` needs no prompt, but toolkit coverage (terminals, Electron) is unproven (`nerd-dictation` uses `xdotool`/`ydotool`; GTK 4.18's AccessKit migration does not replace AT-SPI on Linux; [GTK blog](https://blogs.gnome.org/gtk/2025/05/12/an-accessibility-update/)). IBus (`Vocalinux`, [IBus-Speech-To-Text](https://github.com/PhilippeRo/IBus-Speech-To-Text)) works atomically via `commit_text`, but forces users to switch input methods and conflicts with CJK IMEs — rejected.
@@ -154,7 +154,7 @@ Presentation and output remain independent seams. A single "GNOME backend" canno
   - When `outCfg.CopyOnly()` is true, returns the explicit clipboard backend (`wayland` or `x11`) directly without requiring any keyboard protocol.
   - When `outCfg` is a paste or typing mode (`paste-leave-transcript`, `paste-restore-previous`, `paste-clear`, `type-only`, `type-leave-transcript`), resolves `advanced.injection_driver` (`"auto"` default, `"native"`, `"wtype"`, `"portal"`, `"uinput"`).
   - Under `"auto"`, selects in-process `zwp_virtual_keyboard_v1` (or `wtype`) if `zwp_virtual_keyboard_manager_v1` is advertised; otherwise selects `"portal"` if available. Never auto-selects `"uinput"` and **never silently falls back to `copy-only`** (settled in [OQ-GN4](#11-decision-ledger)).
-  - Under a named driver (`"wtype"`, `"portal"`, `"uinput"`), requests that driver strictly; if unavailable, daemon startup fails with an actionable error naming the driver and pointing GNOME users to explicit `[output] mode = "copy-only", clipboard_backend = "x11"` if they prefer manual paste.
+  - Under a named driver (`"native"`, `"wtype"`, `"portal"`, `"uinput"`), requests that driver strictly; if unavailable, daemon startup fails with an actionable error naming the driver and pointing GNOME users to explicit `[output] mode = "copy-only", clipboard_backend = "x11"` if they prefer manual paste.
 - **Effectful shell (`cmd/mavor/main.go` `selectOutput`, `internal/output`):** runs the startup probe once before serving the IPC socket, constructs the single dispatcher, and registers its `Close()` hook.
 - **One-writer rules:**
   - **Output dispatcher:** exactly one `output.Dispatcher` instance exists per daemon lifetime, constructed once in `selectOutput`. Nothing re-selects at runtime (preventing racing portal sessions on one seat).
@@ -185,11 +185,14 @@ One new key in `[advanced]` beside existing placement overrides (keeping `[outpu
 # Keystroke injection backend used by paste-* and type-* output modes.
 # Ignored when [output] mode = "copy-only".
 #   "auto"   — probe Wayland registry; use virtual-keyboard-v1 or portal (default)
+#   "native" — require in-process virtual-keyboard-v1
 #   "wtype"  — require virtual-keyboard-v1 via wtype
 #   "portal" — require RemoteDesktop portal
 #   "uinput" — require ydotoold / uinput (opt-in only; never configured by setup)
 injection_driver = "auto"
 ```
+
+Omitting `injection_driver` (or setting `""`) defaults to `"auto"`, preserving existing `config.toml` files without migration. Any unrecognized value fails config validation at startup and in `mavor doctor`, naming the valid drivers.
 
 ### 4.3 If a Shell extension is built instead
 
@@ -201,7 +204,7 @@ If [OQ-GN5](#OQ-GN5) is ruled yes, GNOME's review rules invert ownership: the ex
 
 ### 5.1 Remaining truth-telling gaps on the current tree
 
-`emitOutcome` ([`internal/daemon/daemon.go#L938-L948`](../../internal/daemon/daemon.go#L938-L948)) already displays `"Output failed — saved in mavor history"` on the HUD when `Emit` fails, and `checkHUD` ([`cmd/mavor/doctor.go#L1077`](../../cmd/mavor/doctor.go#L1077)) probes GNOME HUD readiness. Two gaps remain even before any GNOME injection work:
+`emitOutcome` ([`internal/daemon/daemon.go#L938-L948`](../../internal/daemon/daemon.go#L938-L948)) already displays `"Output failed — saved in mavor history"` on the HUD when `Emit` fails, and `checkHUD` ([`cmd/mavor/doctor.go#L1068`](../../cmd/mavor/doctor.go#L1068)) probes GNOME HUD readiness. Two gaps remain even before any GNOME injection work:
 
 1. **`mavor doctor` does not probe `zwp_virtual_keyboard_manager_v1`.** `checkWtype` and `checkOutput` test `$PATH` only, so they report green on GNOME/KDE in default `paste-leave-transcript` mode when injection cannot work.
 2. **Non-clipboard `Emit` has no per-emit deadline.** `Clipboard` and `X11Clipboard` bound startup at 3 seconds, but `Wayland`, `Native`, and `Paste` inherit the daemon-lifetime context; a hung helper (such as `wl-copy` without `wlr-data-control`) can wedge the FSM in `Transcribing`. **Design rule:** wrap every `Emit` call in a 3-second constant deadline (unit: seconds; not a user knob until a real machine proves 3 s wrong).
@@ -222,7 +225,7 @@ If [OQ-GN5](#OQ-GN5) is ruled yes, GNOME's review rules invert ownership: the ex
   - Every `Emit` path enforces the 3-second deadline.
   - `README.md` and `docs/user-guide.md` state the compositor matrix honestly (wlroots = full injection; GNOME = HUD + explicit manual paste).
 - **If [OQ-GN1](#OQ-GN1) is ruled B (build GNOME/KDE synthetic injection):**
-  - The [OQ-GN2](#OQ-GN2) spike result is recorded with observed GNOME Shell version and post-lock behavior.
+  - The 1-day GNOME 50 spike ([OQ-GN2](#11-decision-ledger)) result is recorded with observed GNOME Shell version and post-lock behavior.
   - `mavor doctor` reports the probed Wayland globals and resolved injection driver; `mavor status` reports active/revoked portal state.
   - Dictation injects into a focused window on KDE Plasma and GNOME without stealing focus, and a revoked/denied session fails visibly on the HUD while preserving transcripts in `mavor history`.
 
@@ -244,7 +247,7 @@ If [OQ-GN5](#OQ-GN5) is ruled yes, GNOME's review rules invert ownership: the ex
 
 | # | Risk | Mitigation |
 | :--- | :--- | :--- |
-| R1 | `RemoteDesktop` portal prompts after every screen lock, making GNOME dictation unusable | Run the 1-day spike ([OQ-GN2](#OQ-GN2)) *before* implementing a portal dispatcher |
+| R1 | `RemoteDesktop` portal prompts after every screen lock, making GNOME dictation unusable | Run the 1-day spike ([OQ-GN2](#11-decision-ledger)) *before* implementing a portal dispatcher |
 | R2 | A GNOME release breaks an extension and injection stops silently | Treat missing D-Bus name as a named startup/emit error ([§5.2](#52-degenerate-cases)); pin and test one Shell version per release |
 | R3 | The only Go `libei` binding (`libei-go-bindings`) is v0.1.0 third-party cgo | Start with D-Bus `NotifyKeyboardKeysym` (zero new cgo dependency) and adopt EIS only if latency requires it |
 | R4 | `ydotool` mis-types on non-US keyboard layouts | Opt-in only; `mavor doctor` warns when `uinput` is active on a non-`us` layout |
@@ -257,7 +260,7 @@ If [OQ-GN5](#OQ-GN5) is ruled yes, GNOME's review rules invert ownership: the ex
 
 Checked 2026-09-06 unless noted:
 
-- Whether a keyboard-only `RemoteDesktop` session with `persist_mode=2` survives daemon restart and screen lock on GNOME 50 without re-prompting ([OQ-GN2](#OQ-GN2)).
+- Whether a keyboard-only `RemoteDesktop` session with `persist_mode=2` survives daemon restart and screen lock on GNOME 50 without re-prompting (deferred to the 1-day spike in [OQ-GN2](#11-decision-ledger)).
 - Closing comments on [mutter#973](https://gitlab.gnome.org/GNOME/mutter/-/issues/973) and [gnome-shell#1141](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/1141), and whether `ext-layer-shell-v1` has moved past Draft.
 - Direct KWin confirmation that `virtual-keyboard-v1` remains absent in 2026 beyond the open bug tracker.
 - Which Linux toolkits implement AT-SPI `EditableText.InsertText` in practice.
@@ -268,7 +271,7 @@ Checked 2026-09-06 unless noted:
 ## 9. Sequencing (what I would build, in order)
 
 1. **Truth-telling on the current platform (regardless of [OQ-GN1](#OQ-GN1)):** probe `zwp_virtual_keyboard_manager_v1` in `mavor doctor` and enforce the 3-second `Emit` deadline across all dispatchers.
-2. **One-day spike ([OQ-GN2](#OQ-GN2)):** throwaway program opening a keyboard-only `RemoteDesktop` session with `persist_mode=2`, typing a word, restarting, locking/unlocking the screen, and trying again on GNOME 50.
+2. **One-day spike ([OQ-GN2](#11-decision-ledger), gated on [OQ-GN1](#OQ-GN1) = B):** throwaway program opening a keyboard-only `RemoteDesktop` session with `persist_mode=2`, typing a word, restarting, locking/unlocking the screen, and trying again on GNOME 50.
 3. **Portal injection dispatcher (if [OQ-GN1](#OQ-GN1) is B and spike passes):** D-Bus `NotifyKeyboardKeysym` first, selected via capability probe, exercised on **KDE Plasma first** (where layer-shell HUD already works) before GNOME.
 4. **GNOME push-to-talk (if [OQ-GN6](#OQ-GN6) is A):** opt-in `GlobalShortcuts` D-Bus client feeding daemon `start`/`stop`, keeping wlroots CLI bindings untouched.
 5. **Only if portal fails and policy approves:** opt-in `uinput` ([OQ-GN3](#OQ-GN3)) or a Shell extension ([OQ-GN5](#OQ-GN5)).
@@ -282,7 +285,7 @@ Checked 2026-09-06 unless noted:
    A GNOME user runs mavor today with the shipped passive XWayland HUD and `[output] mode = "copy-only", clipboard_backend = "x11"`, then presses Ctrl+V after each utterance. Adding automatic typing or paste-chord injection requires either a portal dispatcher (possibly prompting after lock), an opt-in `uinput` grant, or a Shell extension.
 
    - **A — Keep GNOME on HUD + explicit manual paste.** Ship the `mavor doctor` capability probe and 3-second `Emit` deadline, document GNOME as HUD + manual paste, and defer injection until the portal story stabilizes or users demand it.
-   - **B — Commit to GNOME/KDE synthetic injection.** Run the [OQ-GN2](#OQ-GN2) portal spike and build a non-wlroots injection dispatcher so GNOME and KDE users get hands-free text entry.
+   - **B — Commit to GNOME/KDE synthetic injection.** Run the 1-day portal spike ([OQ-GN2](#11-decision-ledger)) and build a non-wlroots injection dispatcher so GNOME and KDE users get hands-free text entry.
 
    <!-- vantage: question id=OQ-GN1 leaning="A (Keep GNOME on HUD + explicit manual paste) — ship the truth-telling fixes now and defer injection until a user needs it or the portal spike proves prompt-free persistence." -->
 
@@ -291,21 +294,7 @@ Checked 2026-09-06 unless noted:
    **Answer:**
    > _(empty — fill in when decided)_
 
-2. 💬 **OQ-GN2: Should we run a 1-day GNOME 50 `RemoteDesktop` (`persist_mode=2`) spike before ruling out the portal?**
-
-   GNOME maintainers state persistent unattended access is outside the `RemoteDesktop` portal's design and screen lock invalidates single-use restore tokens, but no clean keyboard-only `persist_mode=2` test on GNOME 50 exists. Deciding whether to invest a day in a throwaway spike gates any portal dispatcher work.
-
-   - **A — Run the 1-day spike first.** Build a throwaway test on GNOME 50 to measure daemon restart and screen lock behavior before committing to or rejecting the portal route.
-   - **B — Skip the spike and assume the portal re-prompts.** Treat GNOME's stated design as conclusive and evaluate GNOME injection solely around opt-in `uinput`, a Shell extension, or manual paste.
-
-   <!-- vantage: question id=OQ-GN2 leaning="A (Run the 1-day spike first) — one day of direct measurement on GNOME 50 is cheaper than building or rejecting a portal dispatcher on second-hand reports." -->
-
-   _Leaning:_ A (Run the 1-day spike first) — one day of direct measurement on GNOME 50 is cheaper than building or rejecting a portal dispatcher on second-hand reports. _(Designer's leaning; owner may overturn.)_
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-3. 💬 **OQ-GN3: If GNOME/KDE injection is pursued and the portal re-prompts on lock, should opt-in `uinput` (`ydotool`) ship as a supported driver?**
+2. 💬 **OQ-GN3: If GNOME/KDE injection is pursued and the portal re-prompts on lock, should opt-in `uinput` (`ydotool`) ship as a supported driver?**
 
    A user on GNOME or KDE wants prompt-free dictation without a Shell extension. Today mavor has no `uinput` driver. Supporting `ydotool` makes injection work on every Linux desktop, but puts `usermod -aG input` (an unscoped, systemwide input grant) into mavor's supported documentation.
 
@@ -319,7 +308,7 @@ Checked 2026-09-06 unless noted:
    **Answer:**
    > _(empty — fill in when decided)_
 
-4. 💬 **OQ-GN5: Should mavor ever own a GNOME Shell JavaScript extension for prompt-free injection?**
+3. 💬 **OQ-GN5: Should mavor ever own a GNOME Shell JavaScript extension for prompt-free injection?**
 
    The GNOME HUD already ships in pure Go over XWayland, so a Shell extension would exist solely for prompt-free `ClutterVirtualInputDevice` typing (and release-event hotkeys). Owning one adds a JavaScript component on GNOME's six-month release cycle with no API stability guarantee.
 
@@ -333,7 +322,7 @@ Checked 2026-09-06 unless noted:
    **Answer:**
    > _(empty — fill in when decided)_
 
-5. 💬 **OQ-GN6: If GNOME injection is pursued, should mavor add an opt-in `GlobalShortcuts` D-Bus client for push-to-talk?**
+4. 💬 **OQ-GN6: If GNOME injection is pursued, should mavor add an opt-in `GlobalShortcuts` D-Bus client for push-to-talk?**
 
    A GNOME user binds `mavor toggle` in GNOME Settings because custom shortcuts have no key-release trigger. Adding a `GlobalShortcuts` portal client gives GNOME (and KDE) real hold-to-talk via `Activated`/`Deactivated` signals, but adds a D-Bus portal session and `Registry.Register` handshake that wlroots users never use.
 
@@ -353,4 +342,5 @@ Checked 2026-09-06 unless noted:
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
+| OQ-GN2 | If GNOME/KDE synthetic injection is approved ([OQ-GN1](#OQ-GN1) = B), run a 1-day GNOME 50 `RemoteDesktop` (`persist_mode=2`) spike to measure daemon-restart and screen-lock behavior before building or rejecting a portal dispatcher. _(Designer's decision under standard measure-before-building engineering practice; owner may overturn.)_ | 2026-12-17 | [§3.1](#31-injection--the-port-that-actually-matters), [§9](#9-sequencing-what-i-would-build-in-order) | No |
 | OQ-GN4 | No silent or automatic fallback to clipboard-only mode when a compositor lacks `zwp_virtual_keyboard_manager_v1`: `copy-only` is an explicit `[output] mode` choice, and unavailable injection fails loudly in `mavor doctor` and daemon startup. _(Designer's decision aligned with [`gnome-clipboard-design-plan.md`](gnome-clipboard-design-plan.md) and the standing no-silent-fallback ruling; owner may overturn.)_ | 2026-12-17 | [§4.1](#41-pure-decision-vs-effectful-shell-and-one-writer-rules), [§5.2](#52-degenerate-cases) | Partial (`copy-only` explicit; startup capability probe pending) |
