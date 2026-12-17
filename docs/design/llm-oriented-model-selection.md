@@ -1,162 +1,142 @@
 ---
-title: "LLM-Oriented Speech Models & Real-World Stress Benchmarking"
+title: "Dictating to LLM agents breaks short-clip model defaults"
 author: "Matthew Schulkind"
-date: 2026-09-18
+date: 2026-12-17
 status: in-review
 stage: DESIGN
-next: "Rule OQ-MOD3 — default model selection"
+next: "Rule OQ-MOD3 — out-of-the-box default model in config.toml"
 tags: [design, llm, models, sherpa, whisper, nemotron, parakeet, benchmarks]
-summary: "Design specification covering speech model trade-offs when dictating exclusively to LLM coding agents, and evaluation of a new 68-second real-world acoustic stress fixture across Whisper and Sherpa backends."
+summary: "Model evaluation criteria for long-form technical dictation to LLM coding agents, audited 68-second stress benchmarks, and the open default-model ruling (OQ-MOD3)."
 ---
 
-# LLM-Oriented Speech Models & Real-World Stress Benchmarking
+# Dictating to LLM agents breaks short-clip model defaults
 
-**Status:** IN-REVIEW (2026-09-18). Design document tracking model selection when dictating exclusively to LLM coding agents, evaluation against a real-world 68-second acoustic stress fixture, and deprecation of human-prose formatting criteria.
+**Status:** 2026-12-17. Audited against `0ad0eed`. Long-form stress fixture and WAV downsampling are built; the out-of-the-box default model waits on [OQ-MOD3](#OQ-MOD3).
 
-**The short version.** Traditional speech recognition benchmarks penalize models that do not emit commas, periods, or capitalized words. When dictating instructions to an autonomous AI coding agent (such as Antigravity or Claude in a terminal), formatting requirements invert: modern LLM tokenizers parse unpunctuated lowercase text effortlessly, while minor phonetic slips are contextualized automatically. What becomes catastrophic instead are **autoregressive hallucination loops** and **dropped speech segments** that occur when small Whisper models traverse 30-second window boundaries during hesitations or pauses. This document defines the LLM-oriented model evaluation criteria, introduces a 68-second real-world acoustic stress fixture ([`scratch/benchmark.wav`](../../scratch/benchmark.wav)), reports benchmark results across installed models, and establishes a path toward transducer-based models as the primary dictation driver.
+> **In short.** Short-clip prose benchmarks reward punctuation and capitalization that LLM coding agents do not need, while hiding 30-second window drops, repetition loops, and post-release waits that ruin 60-second technical prompts.
 
-**Reads with:** [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and hallucination analysis), [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md) (output dispatch and clipboard architecture), [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon architecture), [`model-benchmarks.md`](../reports/model-benchmarks.md) (standard benchmark report).
+**Why it matters.** A new user who runs `mavor setup` inherits `config.toml`'s default `model`; choosing between chunked `whisper-base.en` and CPU-only `parakeet-tdt-0.6b-v2` trades download size, resident RAM, and latency against native window-free decoding.
 
----
+**The shape.** One pure default constant (`config.DefaultModel`) drives `mavor config init`, while `mavor setup` is the sole effectful downloader; both contenders are measured against the 20-second clean clip and the 68-second technical stress fixture.
 
-## 1. The Domain Shift: Dictation for LLM Agents vs. Human Prose
+**Start at** [Contenders and trade-offs](#contenders-and-trade-offs), then rule [OQ-MOD3](#OQ-MOD3).
 
-Previous model selection in `mavor` ([`choosing-a-model.md`](../choosing-a-model.md)) designated `whisper-base.en` as the default because it scored the only 0.0% word error rate on a clean 20-second reading passage ([`real_speech.wav`](../../test/fixtures/real_speech.wav)) while preserving full punctuation and title-casing.
+**Needs your ruling:** [OQ-MOD3](#OQ-MOD3).
 
-In a developer workflow dictating to an AI agent, those priorities are fundamentally flawed:
-
-### What Does Not Matter
-- **Punctuation density:** LLMs parse clauses, conditionals, and instructions without requiring commas or periods.
-- **Capitalization:** Tokens in lowercase are parsed with identical semantic fidelity to title case.
-- **Phonetic slips:** LLMs readily infer `"opens horse"` as `"open source"` or `"yellow jail"` as `"YOLO Jail"` from surrounding repository context.
-
-### What Is Fatal
-- **Dropped audio:** If a model fails on the second half of a 60-second utterance, the agent never receives the user's instructions.
-- **Autoregressive repetition loops:** Small Whisper models looping on previous tokens pollute the prompt context, consume token budgets, and discard subsequent audio.
-- **Post-utterance latency:** Waiting 15–20 seconds after releasing push-to-talk disrupts interactive pairing.
-- **Hesitation intolerance:** Developers pause for 1–3 seconds mid-sentence to think. Autoregressive models frequently hallucinate or loop on trailing silence.
-- **Technical identifiers:** Terms like `zwp_virtual_keyboard_v1`, `PipeWire`, `parec`, `gopls`, and `jsonl` must be recognized with high phoneme accuracy.
+**Reads with:** [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](./incremental-final-transcription.md) (opt-in live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
 
 ---
 
-## 2. Model Architecture Trade-Offs
+## Formatting matters less than retention for LLM prompts
+
+Earlier model selection in [`choosing-a-model.md`](../choosing-a-model.md) picked `whisper-base.en` because it scored the only 0.0% **WER** (Word Error Rate — word-level edit distance divided by reference word count, defined in [`model-benchmarks.md`](../reports/model-benchmarks.md#accuracy)) on the clean 20-second passage [`real_speech.wav`](../../test/fixtures/real_speech.wav) while emitting full punctuation and capitalization.
+
+When dictating prompts to an AI coding agent in a terminal, those priorities invert:
+
+- **Low impact:** Punctuation density, title-casing, and minor phonetic slips (`"opens horse"` for `"open source"`) are routinely normalized by the LLM from repository context.
+- **Fatal:** Dropped audio mid-utterance, autoregressive repetition loops on hesitations or trailing silence, long post-release waits (15–45 s), and mangled technical identifiers (`zwp_virtual_keyboard_v1`, `PipeWire`, `parec`, `gopls`, `JSONL`).
+
+Two additional metrics from [`model-benchmarks.md`](../reports/model-benchmarks.md#accuracy) separate models on long technical prompts: **CER** (Character Error Rate — character-level edit distance, which distinguishes a close phonetic misspelling from a dropped phrase) and **RTF** (Real-Time Factor — compute time divided by audio duration; below 1.0 is faster than speech).
+
+---
+
+## Autoregressive windows vs. frame-forward transducers
 
 ```mermaid
 flowchart TD
     subgraph Whisper ["Autoregressive Encoder-Decoder (Whisper)"]
-        W1["Window 1 (0-30s)"] -->|Tokens feed as prompt| W2["Window 2 (30-60s)"]
-        W2 -->|Degenerates on pause/silence| WLoop["Repetition Loop: Hallucinates & Drops Audio"]
+        W1["Window 1 (0-30s)"] -->|"Prior tokens condition next window"| W2["Window 2 (30-60s)"]
+        W2 -->|"Pause or silence at boundary"| WLoop["Word Drop or Repetition Loop"]
     end
 
-    subgraph Sherpa ["Non-Autoregressive Transducer / CTC (Sherpa-ONNX)"]
-        T1["Acoustic Frames"] --> Forward["Forward Prediction (FastConformer / Zipformer)"]
-        Forward --> TOut["Continuous Stream (Mathematically Immune to Repetition Loops)"]
+    subgraph Sherpa ["Frame-Forward Transducer / CTC (Sherpa-ONNX)"]
+        T1["Acoustic Frames"] --> Forward["Forward Decoding (TDT / RNN-T / CTC)"]
+        Forward --> TOut["Continuous Stream (No 30s Window Boundary)"]
     end
 ```
 
-### Autoregressive Models (Whisper)
-Whisper operates in 30-second sliding windows. In recordings exceeding 30s, decoded tokens from prior windows are prepended to the decoder's sequence history. In small models (`whisper-base.en`, 39M params), self-attention heads attend to the prompt tokens:
-$$\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{Q [K_P; K_T]^T}{\sqrt{d_k}}\right) [V_P; V_T]$$
-When an audio clip contains trailing silence, hesitations, or acoustic distance changes, the autoregressive decoder frequently degenerates into cyclic repetition loops, echoing tokens verbatim while dropping future audio ([`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md#capabilities--critical-limitations)).
-
-### Transducer & CTC Models (Sherpa-ONNX)
-Models like **NVIDIA Nemotron** (RNN-T), **NVIDIA Parakeet** (TDT), and **Zipformer** (CTC/Transducer) decode frame-by-frame forward in time without autoregressive sequence conditioning on past text. They are **mathematically incapable of infinite repetition loops**.
+- **Autoregressive encoder-decoders (Whisper):** Decode in 30-second sliding windows, prepending prior decoded tokens to the next window's prompt history. During pauses, hesitations, or distance changes near a 30-second boundary, small Whisper models can drop words or enter cyclic repetition loops ([`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md#capabilities--critical-limitations)).
+- **Production chunking mitigation (shipped):** `mavor` wraps Whisper transcribers in `ChunkingTranscriber` by default (`advanced.chunking = "auto"` in [`internal/speech/chunking.go`](../../internal/speech/chunking.go)). Recordings longer than 28 seconds are split at silence boundaries (15–28 s) or 24-second windows with 4-second overlap and word-level stitching. [`chunking_e2e_test.go`](../../internal/speech/chunking_e2e_test.go) verifies that chunked `whisper-base.en` preserves the phrase raw unchunked Whisper drops at the 30-second mark.
+- **Non-autoregressive transducers and CTC (Sherpa-ONNX):** **TDT** (Token-and-Duration Transducer, e.g., NVIDIA Parakeet), **RNN-T** (Recurrent Neural Network Transducer, e.g., NVIDIA Nemotron), and **CTC** (Connectionist Temporal Classification, e.g., Zipformer) decode forward frame by frame without conditioning on an autoregressive 30-second prompt window. They avoid 30-second boundary drops and infinite repetition loops natively, without chunking heuristics.
 
 ---
 
-## 3. Real-World Stress Benchmark: `scratch/benchmark.wav`
+## Measured performance on 20 s clean and 68 s technical audio
 
-To evaluate models under realistic agent prompt conditions, a 67.86-second audio clip was recorded at `scratch/benchmark.wav` (44.1 kHz, 16-bit mono PCM).
+To test long-form agent dictation, [`test/fixtures/llm_prompt_68s.wav`](../../test/fixtures/llm_prompt_68s.wav) (67.86 s, 16 kHz, 16-bit mono PCM) and its ground-truth transcript [`llm_prompt_68s.wav.txt`](../../test/fixtures/llm_prompt_68s.wav.txt) were added to the test fixtures. The clip crosses two 30-second Whisper boundaries, mixes dense technical tokens (`internal/speech`, `zwp_virtual_keyboard_v1`, `PAREC`, `PipeWire`, `swaymsg`, `XKB`, `JSONL`, `gopls`, `rg -n`), includes mid-sentence hesitations (*"Actually wait before you do that..."*, *"records, uh records"*), and varies microphone distance (*"I'm stepping away from the desk now..."*).
 
-### Stress Properties of the Clip
-- **Duration:** 67.86 seconds (spans across three 30-second Whisper window boundaries).
-- **Dense Technical Tokens:** `zwp_virtual_keyboard_v1`, `internal/speech`, `internal/output`, `Wayland`, `PipeWire`, `parec`, `just check-ci`, `swaymsg`, `XKB`, `JSONL`, `gopls`, `ripgrep`, `rg -n`.
-- **Speech Hesitations:** Natural pauses, mid-sentence rethinkings (*"anyway before you do that..."*), and a natural *"records... uh records"* hesitation.
-- **Acoustic Variance:** Physical movement away from the microphone (*"I'm stepping away from the desk now..."*).
+Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical cores, 6 threads), AMD Radeon RX 9060 XT (Vulkan), 62.7 GB RAM: [`model-benchmarks.md`](../reports/model-benchmarks.md) (20 s, load 3.79 → 6.63) and [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68 s, load 5.84 → 12.59 — **busy host**, so 68 s wall times are a conservative floor rather than a quiet-host median). All 68 s Whisper rows ran raw unchunked `whisper-cli`; wall times include model load.
 
-### Benchmark Results Across 20s (`real_speech.wav`) and 68s (`llm_prompt_68s.wav`)
-
-The table below presents empirical measurements taken on the quiet development host (Intel i7-8700K 12 threads, AMD Radeon RX 9060 XT Vulkan GPU, 64 GB RAM) across both fixtures:
-
-| Model | Architecture / Engine | Backend | 20s Wall Time | 20s WER | 68s Wall Time | 68s WER | 68s CER | Peak RAM |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| **`whisper-base.en`** | Autoregressive (whisper.cpp) | `gpu (vulkan)` | **0.54 s** | **0.0%** | **1.00 s** (67.9× RT) | **11.3%** | 4.4% | 132 MB |
-| **`whisper-base.en`** | Autoregressive (whisper.cpp) | `cpu (stock)` | **1.86 s** | **0.0%** | **4.09 s** (16.6× RT) | **11.3%** | 4.4% | 374 MB |
-| **`parakeet-tdt-0.6b-v2`** | Transducer / TDT (sherpa-onnx) | `cpu` (in-process) | 5.28 s | 1.8% | 10.25 s (6.6× RT) | **11.3%** | **3.6%** | 1,942 MB |
-| **`parakeet-unified-en`** | Transducer / TDT (sherpa-onnx) | `cpu` (in-process) | 6.31 s | 1.8% | 10.32 s (6.6× RT) | 12.0% | 3.7% | 2,166 MB |
-| **`whisper-tiny.en`** | Autoregressive (whisper.cpp) | `gpu (vulkan)` | 0.46 s | 1.8% | 0.95 s (71.3× RT) | 17.3% | 6.2% | 132 MB |
-| **`whisper-tiny.en`** | Autoregressive (whisper.cpp) | `cpu (stock)` | 1.03 s | 1.8% | 2.45 s (27.7× RT) | 17.3% | 6.2% | 263 MB |
-| **`whisper-distil-large-v3`** | Autoregressive (whisper.cpp) | `gpu (vulkan)` | 2.36 s | 1.8% | 5.95 s (11.4× RT) | 13.5% | 4.9% | 204 MB |
-| **`whisper-distil-large-v3`** | Autoregressive (whisper.cpp) | `cpu (stock)` | 24.18 s | 1.8% | 45.20 s (1.5× RT) | 13.5% | 4.9% | 1,640 MB |
-| **`whisper-medium.en`** | Autoregressive (whisper.cpp) | `gpu (vulkan)` | 4.83 s | 1.8% | 11.53 s (5.9× RT) | 12.0% | 3.5% | 172 MB |
-| **`whisper-medium.en`** | Autoregressive (whisper.cpp) | `cpu (stock)` | 13.58 s | 1.8% | 38.09 s (1.8× RT) | 12.0% | 3.5% | 2,162 MB |
-| **`whisper-small.en`** | Autoregressive (whisper.cpp) | `gpu (vulkan)` | 0.85 s | 1.8% | 1.57 s (43.3× RT) | 15.8% | 6.5% | 145 MB |
-| **`whisper-small.en`** | Autoregressive (whisper.cpp) | `cpu (stock)` | 6.24 s | 1.8% | 11.98 s (5.7× RT) | 15.8% | 6.5% | 841 MB |
-| **`parakeet-tdt-0.6b`** (v1) | Transducer / TDT (sherpa-onnx) | `cpu` (in-process) | 5.49 s | 1.8% | 9.71 s (7.0× RT) | 15.0% | 5.7% | 1,938 MB |
-| **`nemotron-streaming-en-560ms`** | Transducer / RNN-T (sherpa-onnx) | `cpu` (in-process) | 7.90 s | 1.8% | 18.75 s (3.6× RT) | 18.0% | 5.9% | 984 MB |
-| **`moonshine-base`** | Encoder-Decoder (sherpa-onnx) | `cpu` (in-process) | 1.92 s | 1.8% | 6.18 s (11.0× RT) | 34.6% | 29.3% | 1,538 MB |
-| **`whisper-medium`** (multi) | Autoregressive (whisper.cpp) | `cpu (stock)` | 12.07 s | 1.8% | 32.84 s (2.1× RT) | 44.4% | 41.4% | 2,050 MB |
-| **`moonshine-tiny`** | Encoder-Decoder (sherpa-onnx) | `cpu` (in-process) | 1.38 s | 7.3% | 5.29 s (12.8× RT) | 139.1% | 103.6% | 324 MB |
+| Model | Engine / Architecture | Backend | 20 s Wall | 20 s WER | 68 s Wall (RT) | 68 s WER | 68 s CER | 68 s Peak RSS |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`whisper-base.en`** | whisper.cpp (Autoregressive) | `gpu (vulkan)` | **0.54 s** | **0.0%** | **1.00 s** (67.9×) | **11.3%** | 4.4% | 132 MB |
+| **`whisper-base.en`** | whisper.cpp (Autoregressive) | `cpu (stock)` | **1.86 s** | **0.0%** | **4.09 s** (16.6×) | **11.3%** | 4.4% | 374 MB |
+| **`parakeet-tdt-0.6b-v2`** | sherpa-onnx (TDT, English) | `cpu` (in-process) | 5.28 s | 1.8% | 10.25 s (6.6×) | **11.3%** | **3.6%** | 1.90 GB |
+| **`parakeet-unified-en`** | sherpa-onnx (TDT, English) | `cpu` (in-process) | 6.31 s | 1.8% | 10.32 s (6.6×) | 12.0% | 3.7% | 2.12 GB |
+| **`whisper-tiny.en`** | whisper.cpp (Autoregressive) | `gpu (vulkan)` | 0.46 s | 1.8% | 0.95 s (71.3×) | 17.3% | 6.2% | 132 MB |
+| **`whisper-tiny.en`** | whisper.cpp (Autoregressive) | `cpu (stock)` | 1.03 s | 1.8% | 2.45 s (27.7×) | 17.3% | 6.2% | 263 MB |
+| **`whisper-distil-large-v3`** | whisper.cpp (Autoregressive) | `gpu (vulkan)` | 2.36 s | 1.8% | 5.95 s (11.4×) | 13.5% | 4.9% | 204 MB |
+| **`whisper-distil-large-v3`** | whisper.cpp (Autoregressive) | `cpu (stock)` | 15.66 s | 1.8% | 45.20 s (1.5×) | 13.5% | 4.9% | 1.71 GB |
+| **`whisper-medium.en`** | whisper.cpp (Autoregressive) | `gpu (vulkan)` | 4.83 s | 1.8% | 11.53 s (5.9×) | 12.0% | 3.5% | 172 MB |
+| **`whisper-medium.en`** | whisper.cpp (Autoregressive) | `cpu (stock)` | 13.58 s | 1.8% | 38.09 s (1.8×) | 12.0% | 3.5% | 2.11 GB |
+| **`whisper-small.en`** | whisper.cpp (Autoregressive) | `gpu (vulkan)` | 0.85 s | 1.8% | 1.57 s (43.3×) | 15.8% | 6.5% | 145 MB |
+| **`whisper-small.en`** | whisper.cpp (Autoregressive) | `cpu (stock)` | 6.24 s | 1.8% | 11.98 s (5.7×) | 15.8% | 6.5% | 841 MB |
+| **`parakeet-tdt-0.6b`** (v3) | sherpa-onnx (TDT, 25 lang) | `cpu` (in-process) | 5.49 s | 1.8% | 9.71 s (7.0×) | 15.0% | 5.7% | 1.89 GB |
+| **`nemotron-streaming-en-560ms`** | sherpa-onnx (RNN-T) | `cpu` (in-process) | 7.90 s | 1.8% | 18.75 s (3.6×) | 18.0% | 5.9% | 984 MB |
+| **`moonshine-base`** | sherpa-onnx (Enc-Dec) | `cpu` (in-process) | 1.92 s | 1.8% | 6.18 s (11.0×) | 34.6% | 29.3% | 1.50 GB |
+| **`whisper-medium`** (multi) | whisper.cpp (Autoregressive) | `cpu (stock)` | 18.95 s | 1.8% | 32.84 s (2.1×) | 44.4% | 41.4% | 2.09 GB |
+| **`moonshine-tiny`** | sherpa-onnx (Enc-Dec) | `cpu` (in-process) | 1.38 s | 7.3% | 5.29 s (12.8×) | 139.1% | 103.6% | 1.19 GB |
 
 > [!NOTE]
-> **Hardware execution constraint:** In `mavor`, all `sherpa` models run in-process on **CPU only**. The `sherpa-onnx-go-linux` package vendors an ONNX Runtime build without GPU execution providers (CUDA/ROCm/Vulkan are absent). In contrast, `whisper.cpp` models can execute against either CPU or Vulkan GPU (`whisper-cli / gpu`).
+> **Hardware execution constraint:** All `sherpa-onnx` models in `mavor` run on **CPU only** because `sherpa-onnx-go-linux` vendors a CPU-only ONNX Runtime without CUDA, ROCm, or Vulkan execution providers. `whisper.cpp` runs on CPU or Vulkan GPU (`gpu` rows report host RSS only, excluding VRAM).
 
 ---
 
-## 4. Models in the Running: Contenders and Trade-Offs
+## Contenders and trade-offs
 
-The benchmark numbers refute the idea that only one model is usable. Several models are strong contenders depending on hardware and operational priorities:
+| Candidate | Strengths | Trade-offs / Traps | Verdict |
+| :--- | :--- | :--- | :--- |
+| **`whisper-base.en`** | 141 MiB download; 374 MB CPU RSS (132 MB GPU host); 4.09 s CPU / 1.00 s GPU on 68 s; 0.0% 20 s WER, 11.3% 68 s WER. | Raw unchunked mode dropped *"let's verify"* near the 30 s mark; production relies on `advanced.chunking = "auto"` to avoid boundary drops. | **Default contender (Option A).** |
+| **`parakeet-tdt-0.6b-v2`** | Native window-free TDT decoding; zero dropped phrases on 68 s; lowest CER (3.6%) and tied best WER (11.3%). | CPU-only; 460 MiB archive (~900 MiB unpacked); 1.90 GB peak RSS; 10.25 s on 68 s (warm after-stop 6.39–7.15 s). Opt-in `final_mode = "segments"` cuts release wait to 0.19 s but raises 68 s WER to 18.80% ([`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)). | **Default contender (Option B).** |
+| **`whisper-distil-large-v3`** | 5.95 s on 68 s with Vulkan GPU and 204 MB host RAM. | 45.20 s on CPU; unpunctuated on short clips. | Rejected as default (unusable on CPU). |
+| **`whisper-medium.en`** | 12.0% WER and 3.5% CER on 68 s. | 38.09 s and 2.11 GB RSS on CPU. | Rejected as default (too slow on CPU). |
 
-### Contender 1: `whisper-base.en` (The Speed and Lightweight Champion)
-- **Strengths:** Blazingly fast. On CPU, it transcribes 20s of audio in **1.86 s** and 68s in **4.09 s** (16.6× real time). On Vulkan GPU, it processes 68s of audio in **1.00 s** flat (67.9× real time). It uses only **374 MB** RAM on CPU (and **132 MB** on GPU), making it featherweight. Scored **0.0% WER** on clean speech and **11.3% WER** on the 68s prompt.
-- **Trade-off / Trap:** Autoregressive 30-second windowing. When traversing a silence/hesitation boundary around second 30 of the 68s prompt, it dropped two words: *"let's verify"* (*"Actually, wait, before you do that, [dropped] If Parach is dropping any buffers..."*).
-- **Best for:** Default desktop environments, laptops on battery, users who want instant $(<2\text{ s})$ transcription and minimal memory footprint.
-
-### Contender 2: `parakeet-tdt-0.6b-v2` (The Robustness and Accuracy Champion)
-- **Strengths:** Zero 30-second window drops. Because it is a Token-and-Duration Transducer (TDT), it decodes continuously without window boundaries. It did not drop a single phrase on the 68s prompt, captured natural hesitations (*"records records"*) without looping, and achieved the **lowest Character Error Rate in the entire catalog (3.6%)**, tied for lowest WER (**11.3%**).
-- **Trade-off / Trap:** **CPU-only** and moderately heavy. Takes **5.28 s** on the 20s clip and **10.25 s** on the 68s clip (6.6× real time). Holds **1.94 GB** resident memory in-process.
-- **Best for:** Developers dictating complex 60+ second coding prompts with hesitations who prioritize 100% audio retention over sub-second latency.
-
-### Contender 3: `whisper-distil-large-v3` (The Large-Model Compromise on GPU)
-- **Strengths:** On systems with a Vulkan GPU, it processes 68s in **5.95 s** with **13.5% WER** and only **204 MB** host RAM.
-- **Trade-off:** On CPU without GPU acceleration, it takes **45.2 s**, making it unsuitable as a CPU default.
-
-### Contender 4: `whisper-medium.en`
-- **Strengths:** Highly accurate on GPU (**12.0% WER**, **3.5% CER**).
-- **Trade-off:** High latency on CPU (**38.1 s** on 68s audio) and consumes **2.16 GB** RAM.
-
-### Live Preview Winner: `nemotron-streaming-en-560ms`
-- Consistently excels at live preview: **399 ms time-to-first-token**, smooth 688 ms cadence, zero repainting stalls, and accurately catches technical identifiers (`PAREC`, `PipeWire`, `JSONL`). Settled as the default preview companion.
+**Preview companion is already settled separately.** `zipformer-streaming` (`DefaultCompanionModel` in [`internal/speech/companion.go`](../../internal/speech/companion.go)) is the default live-preview companion: 162 updates over 67.9 s (406 ms mean gap, 53 ms slowest chunk, 191 MB peak RSS). `nemotron-streaming-en-560ms` remains opt-in via `preview.source` because its 560 ms chunks paint in visible lumps (96 updates, 688 ms mean gap, 3.90 s longest gap, 173 ms slowest chunk — see [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md#preview-cadence)).
 
 ---
 
-## 5. Open Questions & Decision Ledger
+## Default-model contract, non-goals, and what done looks like
+
+- **Pure vs. effectful split and one-writer rules:** `config.DefaultModel` in [`internal/config/config.go`](../../internal/config/config.go) is the single pure definition of the out-of-the-box default; `mavor config init` scaffolds from `config.Default()`. `mavor setup` is the sole effectful downloader that fetches the configured `model` and companion; daemon startup never auto-downloads or silently substitutes a missing model.
+- **Existing configs and upgrade path:** Existing `config.toml` files that explicitly set `model` are never modified. Users without a `config.toml` (or with `model` unset) inherit `config.DefaultModel` on next start; if that model is not yet in the cache, daemon startup fails fast with the existing missing-model error pointing to `mavor setup`.
+- **Non-goals:** This design does not change `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "after-stop"`, or `advanced.chunking = "auto"`, and does not add GPU execution providers to `sherpa-onnx-go`.
+- **What done looks like:**
+  - **If Option A (`whisper-base.en`) is ruled:** `config.DefaultModel` remains `"whisper-base.en"`, no code change is needed, [`choosing-a-model.md`](../choosing-a-model.md) notes `parakeet-tdt-0.6b-v2` as the opt-in long-form transducer alternative, and this document graduates.
+  - **If Option B (`parakeet-tdt-0.6b-v2`) is ruled:** `config.DefaultModel`, `mavor config init`, CLI empty-cache hints, and [`choosing-a-model.md`](../choosing-a-model.md) switch to `"parakeet-tdt-0.6b-v2"`, `mavor setup` fetches it alongside `zipformer-streaming` on a clean install, and `mavor doctor` reports `parakeet-tdt-0.6b-v2` running in-process on CPU.
+
+---
+
+## Open Questions & Decision Ledger
 
 ### Open Questions
 
 1. 💬 **OQ-MOD3: Which model should be the out-of-the-box default in `config.toml`?**
 
-   A new user installs `mavor`, runs `mavor setup`, and dictates a 60-second prompt with
-   natural pauses and self-corrections to an AI coding agent. Today `config.toml`
-   defaults to `whisper-base.en`, which is fast and tiny (374 MB RAM) on short clips
-   but drops phrases or loops across 30-second window boundaries during hesitations.
-   Switching the default trades startup RAM and CPU latency against zero-drop accuracy.
+   A new user installs `mavor`, runs `mavor setup`, and dictates a 60-second prompt with hesitations to a coding agent. Today `config.DefaultModel` is `whisper-base.en` (wrapped by `advanced.chunking = "auto"` to mitigate 30-second window drops). Choosing the default trades startup footprint and latency against native window-free decoding.
 
-   - **A — Retain `whisper-base.en`.** New installs download a small model and get
-     sub-4s CPU latency (<1s on GPU) in 374 MB RAM, while long hesitant prompts risk
-     window-boundary drops unless the user switches models.
-   - **B — Switch default to `parakeet-tdt-0.6b-v2`.** New installs get continuous
-     TDT decoding with zero 30s-window drops and 3.6% CER, at the cost of ~1.94 GB
-     RAM and ~10s CPU latency on a 68s clip.
+   - **A — Retain `whisper-base.en`.** New installs download 141 MiB and get 4.1 s CPU (1.0 s Vulkan GPU) latency in 374 MB RAM, relying on automatic chunking for utterances past 28 s.
+   - **B — Switch default to `parakeet-tdt-0.6b-v2`.** New installs download 460 MiB and get native window-free TDT decoding (3.6% CER), costing ~1.90 GB RAM and ~10 s CPU latency on 68 s clips.
 
-   <!-- vantage: question id=OQ-MOD3 leaning="A for low-spec CPU defaults, B if 2 GB RAM and 10s CPU latency on 68s clips are acceptable — decide whether whisper-base.en or parakeet-tdt-0.6b-v2 is the default." -->
+   <!-- vantage: question id=OQ-MOD3 leaning="A (Retain whisper-base.en) — lightweight default with automatic chunking already mitigating 30 s drops; users who want native window-free TDT can opt into parakeet-tdt-0.6b-v2." -->
 
-   _Leaning:_ A for low-spec CPU defaults, B if 2 GB RAM and 10s CPU latency on 68s clips are acceptable — decide whether `whisper-base.en` or `parakeet-tdt-0.6b-v2` is the default.
+   _Leaning:_ A (Retain `whisper-base.en`) — lightweight default with automatic chunking already mitigating 30 s drops; users who want native window-free TDT can opt into `parakeet-tdt-0.6b-v2`. _(Designer's leaning; owner may overturn.)_
+
+   **Answer:**
+   > _(empty — fill in when decided)_
 
 ### Decision Ledger
 
-| ID | Decision | Settled | Where |
-| :--- | :--- | :--- | :--- |
-| OQ-MOD1 | Promote `test/fixtures/llm_prompt_68s.wav` and `.txt` as the standard long-form stress fixture (`6840627`). | 2026-09-18 | [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) |
-| OQ-MOD2 | Retain linear downsampling in `speech.ReadWAVAudio` while `parec` capture stays 16 kHz mono. | 2026-09-18 | `internal/speech` |
-
+| ID | Ruling / Decision | Date | Settled in | Built |
+| :--- | :--- | :--- | :--- | :--- |
+| OQ-MOD1 | Promote [`test/fixtures/llm_prompt_68s.wav`](../../test/fixtures/llm_prompt_68s.wav) and `.txt` as the standard long-form stress fixture (`6840627`). | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
+| OQ-MOD2 | Retain linear downsampling in `speech.ReadWAVAudio` while `parec` capture stays 16 kHz mono. | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
