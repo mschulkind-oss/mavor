@@ -1,49 +1,38 @@
 ---
 title: "macOS is not a fifth compositor"
 author: "Matthew Schulkind"
-date: 2026-09-06
-status: draft
+date: 2026-12-17
+status: in-review
+stage: DESIGN
+next: "Rule OQ-MAC2 (Apple Developer Program ownership) before any macOS code; if yes, run the §11 step-1 TCC/CGEventPost spike and rule OQ-MAC3–OQ-MAC5"
 tags: [design, macos, porting, permissions, packaging, overlay, audio, tcc]
-summary: "What porting mavor to macOS actually costs: one file blocks the build, five seams need new implementations, eight Linux assumptions sit below those seams with no interface in front of them, and the platform's permission model turns a CLI daemon into a signed, notarized .app."
+summary: "What porting mavor to macOS actually costs: two internal/wayland files block the build, five seams need new implementations, eight Linux assumptions sit below those seams with no interface in front of them, and the platform's permission model turns a CLI daemon into a signed, notarized .app."
 vantage:
   status-chip: true
 ---
 
 # macOS is not a fifth compositor
 
-**Status:** DESIGN SKETCH, 2026-09-06. Nothing built. Every claim about the
-tree was verified against `62db92c` on 2026-09-06; every claim about macOS
-carries a link, and [§13](#13-what-i-could-not-confirm) lists what I could not
-check because I have no Mac in this container.
+**Status:** 2026-12-17. Audited against `77d56ec`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
-**The short version.** [`../../AGENTS.md`](../../AGENTS.md) says porting is "a
-matter of implementing those, not of restructuring." For a second wlroots
-compositor that is true. **For macOS it is not**, and the reason is not the
-seams — it is what sits below and around them. One file (`memfd`) blocks the
-build; eight Linux assumptions live below the interfaces with nothing in front
-of them; AppKit demands the process's main thread, which the daemon currently
-hands to nobody; there is no compositor config file, so the keybind that drives
-the whole product has to move *inside* mavor; and macOS keys permission to a
-code signature, which on current macOS makes a bare CLI binary effectively
-un-grantable. **My verdict: this is a bigger job than it looks, and the honest
-shape of it is not "a macOS backend" but "a second product" — a signed,
-notarized `.app` that happens to contain the same daemon.** I would not start
-it until someone has decided they want to own an Apple Developer Program
-membership and a per-release notarization step, forever.
+> **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
-**The most important section is
-[§3](#3-three-macos-facts-that-reshape-the-product)** — the three platform
-facts that turn this from a port into a repackaging. Everything in
-[§4](#4-the-proposed-shape) falls out of them.
+**Why it matters.** [`../../AGENTS.md`](../../AGENTS.md) says porting is "a matter of implementing those, not of restructuring." On macOS, eight unguarded Linux assumptions sit below the seams, AppKit claims `main()`, and a bare CLI binary is effectively un-grantable for Accessibility on current macOS.
+
+**The shape.** A signed `mavor.app` bundle whose main thread runs `NSApplication` (hosting a non-activating `NSPanel` overlay and optional Carbon hotkey), while the existing daemon goroutine runs unchanged behind platform-selected seams and a pure path/permission/capability resolution layer.
+
+**Cost.** An Apple Developer Program membership ($99/yr), per-release notarization and stapling on a native macOS runner, Mach-O dylib rpath rewriting, and a permission surface that re-prompts whenever the signing identity changes.
+
+**Start at [§3](#3-three-macos-facts-that-reshape-the-product)** — the three platform facts that turn this from a port into a repackaging.
+
+**Needs your ruling:** [OQ-MAC2](#OQ-MAC2), [OQ-MAC3](#OQ-MAC3), [OQ-MAC4](#OQ-MAC4), [OQ-MAC5](#OQ-MAC5).
 
 **Reads with:**
-[`../reference/how-mavor-works.md`](../reference/how-mavor-works.md) (the seams
-this doc tests, and the one authority on what mavor is),
-[`configuration-surface.md`](configuration-surface.md) (the cgo ruling and the
-thread/provider defaults this doc has to re-derive for Apple hardware),
+[`../reference/how-mavor-works.md`](../reference/how-mavor-works.md) (the seams this doc tests, and the authority on what mavor is),
+[`configuration-surface.md`](configuration-surface.md) (the cgo-always ruling and thread/provider defaults re-derived for Apple hardware),
+[`output-modes.md`](output-modes.md) (the six shipped output modes and paste-first default),
 [`../roadmap.md`](../roadmap.md) (where this thread is parked),
-[`porting-to-gnome.md`](porting-to-gnome.md) (the sibling port question — a
-different desktop, but the same test of the same claim).
+[`porting-to-gnome.md`](porting-to-gnome.md) (the sibling port question — a different desktop, testing the same claim).
 
 ---
 
@@ -74,13 +63,15 @@ registers a global hotkey itself — new code, a new run loop, a new failure mod
 — or it ships without the interaction that defines it
 ([§3.3](#33-there-is-no-compositor-config-file-the-keybind-moves-inside)).
 
-**P4. Ship whisper.cpp first on macOS, not sherpa.** The default engine's own
-dependency contradicts it: the ONNX Runtime vendored for `darwin/arm64` in the
-module mavor pins declares a minimum OS of **macOS 26.5**
-([§6.2](#62-the-vendored-onnx-runtime-sets-the-macos-floor-at-265-on-apple-silicon)),
-which would make mavor's default configuration refuse to launch on every Mac
-older than a few months. whisper.cpp has none of that problem and gets Metal by
-default.
+**P4. Keep the single cgo build on macOS, with whisper.cpp getting Metal for free.**
+mavor's default model (`whisper-base.en`) is already whisper.cpp, which gets
+Metal from Homebrew by default, and `sherpa-onnx-go-macos/v2 v2.0.3` now
+declares a macOS **11.0** floor on Apple Silicon
+([§6.2](#62-the-vendored-onnx-runtime-now-declares-macos-110-on-apple-silicon)),
+removing the earlier SDK-floor blocker. macOS therefore keeps the single
+cgo-always build ([`configuration-surface.md`](configuration-surface.md#4-the-build-is-cgo-always),
+[OQ-MAC1](#decision-ledger)) with Mach-O dylib staging and a `LC_BUILD_VERSION`
+regression test.
 
 **P5. Do not start this to "prove the architecture is portable."** It is a real
 port with a real recurring cost — a $99/yr membership, a notarization step on
@@ -98,72 +89,87 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-09-06 against `62db92c`, in this container, with the Go toolchain
+Verified 2026-12-17 against `77d56ec`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
-### 2.1 Exactly one file blocks the build
+### 2.1 Two files in `internal/wayland` block the build
 
-`GOOS=darwin GOARCH=arm64 go vet` over every package except
-[`internal/wayland`](../../internal/wayland) is **clean**. The whole failure is
-six identifiers in one function:
+Every non-cgo package that does not import
+[`internal/wayland`](../../internal/wayland) (`audio`, `config`, `history`,
+`ipc`, `models`, `perf`, `state`) compiles cleanly under
+`GOOS=darwin GOARCH=arm64 CGO_ENABLED=0`. The entire compilation failure sits
+in two files of `internal/wayland` (`internal/output` and `internal/overlay`
+fail only because they import it):
 
 ```console
-$ GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./internal/wayland/
+$ GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./internal/wayland/
+# github.com/mschulkind-oss/mavor/internal/wayland
 internal/wayland/shm.go:22:18: undefined: unix.MemfdCreate
 internal/wayland/shm.go:22:52: undefined: unix.MFD_CLOEXEC
 internal/wayland/shm.go:22:69: undefined: unix.MFD_ALLOW_SEALING
 internal/wayland/shm.go:35:47: undefined: unix.F_ADD_SEALS
 internal/wayland/shm.go:35:65: undefined: unix.F_SEAL_SHRINK
 internal/wayland/shm.go:35:84: undefined: unix.F_SEAL_GROW
+internal/wayland/virtualkbd.go:125:18: undefined: unix.MemfdCreate
+internal/wayland/virtualkbd.go:125:51: undefined: unix.MFD_CLOEXEC
 ```
 
 `allocShared` in
-[`internal/wayland/shm.go#L22`](../../internal/wayland/shm.go#L22) uses
-`memfd_create` plus file sealing to hand the compositor a buffer it can map. It
-is the right call on Linux and it has no darwin analogue.
+[`internal/wayland/shm.go#L22`](../../internal/wayland/shm.go#L22) and
+`uploadKeymap` in
+[`internal/wayland/virtualkbd.go#L125`](../../internal/wayland/virtualkbd.go#L125)
+use `memfd_create` to hand the compositor a shared buffer or keymap it can map.
+It is the right call on Linux and has no darwin analogue.
 
 **This is not the interesting fact, and it is worth saying why.** The tree
 carries **no platform build tags at all** — the only `//go:build` lines in
-mavor's own source are `integration` and `e2e` on test files. Nothing selects
-an implementation by `GOOS`; there is no `_linux.go` suffix anywhere. So the
-fix is not "guard `shm.go`". The fix is that a platform axis has to be
-introduced to a codebase that has never had one, and every seam listed below
-grows a second implementation behind it at the same time.
+mavor's own source are test tags (`integration`, `e2e`, `gnome`, `race`/`!race`).
+Nothing selects an implementation by `GOOS`; there is no `_linux.go` suffix
+anywhere. So the fix is not "guard `shm.go` and `virtualkbd.go`". The fix is
+that a platform axis has to be introduced to a codebase that has never had one,
+and every seam listed below grows a second implementation behind it at the same
+time.
 
 ### 2.2 The five seams, and what each needs on macOS
 
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
-`audio.Ducker` is a seam too. Line references verified 2026-09-06:
+`audio.Ducker` is a seam too. Line references verified 2026-12-17 against
+`77d56ec`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
-| `audio.Recorder` | [`internal/audio/audio.go#L25`](../../internal/audio/audio.go#L25) | a `parec` child writing 16 kHz mono s16le WAV | capture plus **a resampler mavor does not have today** — macOS will not hand you 16 kHz ([§5.7](#57-audio-capture-is-not-a-like-for-like-swap)) — and a microphone grant with two different denial behaviors ([§5.1](#51-permission-states-and-the-failure-path-for-each)) |
-| `audio.Ducker` | `internal/audio/ducking.go` | `CommandDucker` shelling `pactl`/`wpctl` | **nothing** — macOS exposes no supported per-application volume control; the macOS build gets `NoopDucker` ([§5.2](#52-degenerate-cases-and-what-each-one-does)) |
-| `speech.Transcriber` | [`internal/speech/speech.go#L22`](../../internal/speech/speech.go#L22) | `whisper-cli`, supervised `whisper-server`, or in-process sherpa-onnx | mostly portable — see [§6](#6-inference-on-apple-hardware) for the two things that are not |
-| `overlay.Overlay` | [`internal/overlay/overlay.go#L41`](../../internal/overlay/overlay.go#L41) | `overlay.WL`, a `wlr-layer-shell` surface | a non-activating `NSPanel`, which brings a main-thread requirement the interface cannot express ([§3.2](#32-appkit-owns-the-main-thread-and-so-does-the-hotkey)) |
-| `output.Dispatcher` | [`internal/output/output.go#L21`](../../internal/output/output.go#L21) — the symbol is **`Dispatcher`**, not the `Emitter` [`../../AGENTS.md`](../../AGENTS.md) names | `wtype` then `wl-copy`, always both | `CGEventPost` with a Unicode payload, plus `NSPasteboard` — and the narrow `PostEvent` grant that gates the first half |
+| `audio.Recorder` | [`internal/audio/audio.go#L26`](../../internal/audio/audio.go#L26) | a `parec` child writing 16 kHz mono s16le WAV | capture plus **a resampler mavor does not have today** — macOS will not hand you 16 kHz ([§5.7](#57-audio-capture-is-not-a-like-for-like-swap)) — and a microphone grant with two different denial behaviors ([§5.1](#51-permission-states-and-the-failure-path-for-each)) |
+| `audio.Ducker` | [`internal/audio/ducking.go`](../../internal/audio/ducking.go) and [`internal/audio/osc.go`](../../internal/audio/osc.go) | `CommandDucker` (`pactl`/`wpctl`) plus `OSCDucker` (UDP network mixers), composed by `Duckers` | **local ducking is `NoopDucker`** (macOS exposes no supported per-app volume control; [§5.2](#52-degenerate-cases-and-what-each-one-does)), while `OSCDucker` is pure UDP and **already portable** |
+| `speech.Transcriber` | [`internal/speech/speech.go#L22`](../../internal/speech/speech.go#L22) | `whisper-cli`, supervised `whisper-server`, in-process sherpa-onnx, or `crisp-asr` | mostly portable — see [§6](#6-inference-on-apple-hardware) for Metal, Mach-O dylib staging, and Apple Silicon threads |
+| `overlay.Overlay` | [`internal/overlay/overlay.go#L49`](../../internal/overlay/overlay.go#L49) | `overlay.WL` (`wlr-layer-shell`) and `overlay.X11` (passive GNOME XWayland HUD) | a non-activating `NSPanel`, which brings a main-thread requirement the interface cannot express ([§3.2](#32-appkit-owns-the-main-thread-and-so-does-the-hotkey)) |
+| `output.Dispatcher` | [`internal/output/output.go#L20`](../../internal/output/output.go#L20) | six modes ([`output-modes.md`](output-modes.md)): default paste-based (`NewPaste`), native/wtype typing (`NewNative`/`NewWayland`), or explicit copy-only (`wl-copy`/X11) | `CGEventPost` (Unicode typing or Cmd-V paste) plus `NSPasteboard` — and the narrow `PostEvent` grant that gates event posting |
 
 Two things about that table are good news and worth stating plainly, because
 the rest of this doc is not:
 
 - **The painter is already portable.** `overlay.Render(Scene) (*image.RGBA,
-  error)` in [`internal/overlay/paint.go#L281`](../../internal/overlay/paint.go#L281)
+  error)` in [`internal/overlay/paint.go#L809`](../../internal/overlay/paint.go#L809)
   is a pure function with no compositor in it — pill, waveform, preview text,
-  fonts, gradients, all of it. A macOS overlay reuses every pixel of it and
-  writes only the ~200 lines that put an `*image.RGBA` into a window.
-- **The IPC layer is already portable.** [`internal/ipc`](../../internal/ipc)
-  is `net.Listen("unix", …)` and JSON. It needs a directory that does not exist
-  yet on macOS ([§2.3](#23-below-the-seam-eight-linux-assumptions-with-no-interface-in-front-of-them))
-  and nothing else.
+  fonts, gradients, all of it — and already drives both `overlay.WL` and
+  `overlay.X11`. A macOS overlay reuses every pixel of it and writes only the
+  ~200 lines that put an `*image.RGBA` into a window.
+- **The IPC layer and OSC ducker are already portable.** [`internal/ipc`](../../internal/ipc)
+  is `net.Listen("unix", …)` and JSON (needing only a socket directory created
+  on macOS; [§2.3](#23-below-the-seam-eight-linux-assumptions-with-no-interface-in-front-of-them)),
+  and [`internal/audio/osc.go`](../../internal/audio/osc.go) is pure UDP.
 
-**But the seams are not wired as seams.** [`cmd/mavor/main.go#L210-L221`](../../cmd/mavor/main.go#L210-L221)
-constructs `audio.NewParecRecorder`, `output.NewWayland()` and
-`overlay.NewDefault` **by name**. Only the overlay has a factory
+**But the seams are still wired directly to Linux constructors.**
+[`cmd/mavor/main.go#L158-L164`](../../cmd/mavor/main.go#L158-L164) constructs
+`audio.NewParecRecorder` by name; `selectOutput` in
+[`cmd/mavor/main.go#L403-L436`](../../cmd/mavor/main.go#L403-L436) constructs
+Wayland and X11 dispatchers directly; and
+[`cmd/mavor/history_cmd.go#L184`](../../cmd/mavor/history_cmd.go#L184) calls
+`output.NewWayland().CopyOnly` directly. Only the overlay has a factory
 ([`internal/overlay/factory.go`](../../internal/overlay/factory.go)), and it
-chooses between one backend and a `Noop`. So "implement the interface" is
-preceded by "build the selection layer that would let a second implementation
-be chosen at all", in four packages.
+selects only between Linux `x11` and `wayland`. So "implement the interface" is
+preceded by introducing platform-selected constructors across audio, output,
+overlay, and history copy.
 
 ### 2.3 Below the seam: eight Linux assumptions with no interface in front of them
 
@@ -175,14 +181,14 @@ these changes program behavior rather than build inputs.
 
 | # | Where | The assumption | What macOS wants |
 | :--- | :--- | :--- | :--- |
-| 1 | [`cmd/mavor/service_cmd.go#L10`](../../cmd/mavor/service_cmd.go#L10) | writes a **systemd** user unit to `~/.config/systemd/user/mavor.service` and drives `systemctl --user` | a launchd `LaunchAgent` plist in `~/Library/LaunchAgents`, with `launchctl bootstrap`/`bootout` — and a hard question about whether launchd is the right owner at all ([§3.1](#31-tcc-keys-permission-to-a-signature-and-a-bare-binary-is-barely-addressable)) |
-| 2 | [`cmd/mavor/logs_cmd.go#L47`](../../cmd/mavor/logs_cmd.go#L47) | prefers **journald** via `journalctl`, falling back to the log file | `log show --predicate` against the unified log, or accept the file-only path macOS already falls back to |
-| 3 | [`internal/config/config.go#L491`](../../internal/config/config.go#L491) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` — and a decision about honoring `XDG_*` anyway when set |
-| 4 | [`internal/config/config.go#L470`](../../internal/config/config.go#L470) | physical-core count read from `/sys/devices/system/cpu/cpu*/topology/core_id` | `sysctl hw.perflevel0.physicalcpu` — and on Apple Silicon this is a *behavior* change, not a portability nicety ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
-| 5 | [`internal/config/config.go#L512`](../../internal/config/config.go#L512) | socket lands in `$XDG_RUNTIME_DIR`, else `/tmp/mavor-<uid>` — **and nothing creates that directory** | macOS never sets `XDG_RUNTIME_DIR`, so the first `mavor daemon` on a Mac fails in `net.Listen` on a missing directory. The fix is `$TMPDIR` (per-user on macOS) created `0700`, because `/tmp` is shared and the socket accepts dictation commands and returns transcripts |
-| 6 | [`cmd/mavor/gpu.go#L107`](../../cmd/mavor/gpu.go#L107) | probes GPU backends by parsing **`ldd`** output, against markers for `cuda`/`vulkan`/`rocm`/`sycl` | `otool -L`, and a `metal` marker — with no metal entry, `doctor` on a Metal build reports no GPU |
-| 7 | [`cmd/mavor/doctor.go#L220-L330`](../../cmd/mavor/doctor.go#L220-L330) | checks `WAYLAND_DISPLAY`, `parec`, `wtype`, `wl-copy`; `--fix` shells `pacman`/`apt`/`dnf` under `sudo` | a wholly different check list — the permission states in [§5.1](#51-permission-states-and-the-failure-path-for-each) are what a macOS `doctor` is *for* — and `brew` |
-| 8 | [`cmd/mavor-bench/worker.go#L127`](../../cmd/mavor-bench/worker.go#L127) | `peakKB = int64(ru.Maxrss)` | `Maxrss` is **kilobytes on Linux and bytes on Darwin**. Every peak-memory number in a macOS benchmark run would be 1024× too large, silently, in a generated report. [`cmd/mavor-bench/machine.go#L56`](../../cmd/mavor-bench/machine.go#L56) reads `/proc/cpuinfo` and `/proc/meminfo` and already degrades to empty |
+| 1 | [`cmd/mavor/service_cmd.go#L14`](../../cmd/mavor/service_cmd.go#L14) | writes a **systemd** user unit to `~/.config/systemd/user/mavor.service` and drives `systemctl --user` | a login item or launchd `LaunchAgent` plist in `~/Library/LaunchAgents` — and a lifecycle ruling on whether launchd should manage the daemon at all ([OQ-MAC5](#OQ-MAC5)) |
+| 2 | [`cmd/mavor/logs_cmd.go#L47`](../../cmd/mavor/logs_cmd.go#L47) | prefers **journald** via `journalctl`, falling back to the log file | accept the file-only path macOS already falls back to (with unified-log `log show` deferred) |
+| 3 | [`internal/config/config.go#L824-L885`](../../internal/config/config.go#L824-L885) and [`internal/config/scratch.go#L49`](../../internal/config/scratch.go#L49) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` by default, while honoring explicitly set `XDG_*` variables ([OQ-MAC6](#decision-ledger)) |
+| 4 | [`internal/config/config.go#L789-L819`](../../internal/config/config.go#L789-L819) | physical-core count read from `/sys/devices/system/cpu/cpu*/topology/core_id` | `sysctl hw.perflevel0.physicalcpu` — and on Apple Silicon this is a *behavior* change, not a portability nicety ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
+| 5 | [`internal/config/config.go#L844-L866`](../../internal/config/config.go#L844-L866) and [`internal/ipc/ipc.go#L76`](../../internal/ipc/ipc.go#L76) | socket lands in `$XDG_RUNTIME_DIR`, else `/tmp/mavor-<uid>` — **and nothing creates that directory** | macOS never sets `XDG_RUNTIME_DIR`, so the first `mavor daemon` on a Mac fails in `net.Listen` on a missing directory. The fix is `$TMPDIR` (per-user on macOS) created `0700`, because `/tmp` is shared and the socket accepts dictation commands and returns transcripts |
+| 6 | [`cmd/mavor/gpu.go#L108-L166`](../../cmd/mavor/gpu.go#L108-L166) | falls back to parsing **`ldd`** output for `whisper`, `llama`, and `crispasr`, against markers for `cuda`/`vulkan`/`rocm`/`sycl` | `otool -L` and a `metal` marker (or relying on runtime `load_backend:` output) — with no metal entry, `doctor` on a Metal build reports no GPU |
+| 7 | [`cmd/mavor/doctor.go#L78-L80`](../../cmd/mavor/doctor.go#L78-L80), [`#L287-L295`](../../cmd/mavor/doctor.go#L287-L295), [`#L369-L410`](../../cmd/mavor/doctor.go#L369-L410) | checks `WAYLAND_DISPLAY`, `parec`, `wtype`, `wl-copy`; `--fix` shells `pacman`/`apt`/`dnf` under `sudo` | a wholly different check list — the permission states in [§5.1](#51-permission-states-and-the-failure-path-for-each) are what a macOS `doctor` is *for* — and never runs `sudo` |
+| 8 | [`cmd/mavor-bench/worker.go#L142`](../../cmd/mavor-bench/worker.go#L142) and [`cmd/mavor-bench/engines.go#L193`](../../cmd/mavor-bench/engines.go#L193) | `peakKB = int64(ru.Maxrss)` | `Maxrss` is **kilobytes on Linux and bytes on Darwin**. Every peak-memory number in a macOS benchmark run would be 1024× too large, silently, in a generated report. [`cmd/mavor-bench/machine.go#L57-L105`](../../cmd/mavor-bench/machine.go#L57-L105) reads `/proc/loadavg`, `/proc/cpuinfo`, and `/proc/meminfo` and already degrades to empty |
 
 Number 8 is the shape of this whole category: nothing crashes, nothing is
 caught by a test, and a published table is wrong by three orders of magnitude.
@@ -190,13 +196,14 @@ caught by a test, and a published table is wrong by three orders of magnitude.
 > [!WARNING]
 > Packaging carries the same pattern.
 > [`../../scripts/sherpa-libs.sh`](../../scripts/sherpa-libs.sh) hardcodes the
-> module `sherpa-onnx-go-linux`, the triple `x86_64-unknown-linux-gnu` and the
-> `.so` suffix. [`../../.goreleaser.yaml`](../../.goreleaser.yaml) sets
-> `-r $ORIGIN:$ORIGIN/../lib`, which is an ELF `RUNPATH` concept; Mach-O wants
-> `@loader_path` and `install_name_tool` — and the sherpa module's own darwin
-> build files bake `${SRCDIR}`, the **module cache path on the build machine**,
-> in as the rpath, so a binary linked against them starts on no other Mac until
-> that is rewritten. The `brews:` block installs `wtype` and `wl-clipboard` as
+> module `sherpa-onnx-go-linux/v2`, the triple `x86_64-unknown-linux-gnu` and
+> the `.so` suffix. [`../../scripts/fix-rpath.sh`](../../scripts/fix-rpath.sh)
+> uses `patchelf` to rewrite ELF `RUNPATH` to `$ORIGIN:$ORIGIN/../lib` (matching
+> [`../../.goreleaser.yaml`](../../.goreleaser.yaml)); Mach-O wants
+> `@loader_path` and `install_name_tool` — and `sherpa-onnx-go-macos/v2`
+> (`build_darwin_arm64.go`) bakes `-Wl,-rpath,${SRCDIR}/lib/aarch64-apple-darwin`,
+> the **module cache path on the build machine**, into every binary until it is
+> rewritten. The `brews:` block installs `wtype` and `wl-clipboard` as
 > dependencies and prints a caveat naming sway. None of that is behind a seam
 > either.
 
@@ -441,7 +448,7 @@ flowchart TD
     hk -->|"start / stop"| fsm
     ipc -->|"start / stop / toggle / status"| fsm
     fsm --> rec["audio.Recorder — CoreAudio capture"]
-    fsm --> stt["speech.Transcriber — whisper.cpp (Metal)"]
+    fsm --> stt["speech.Transcriber — whisper.cpp (Metal) + sherpa-onnx (cgo)"]
     fsm --> disp["output.Dispatcher — CGEventPost + NSPasteboard"]
     fsm -->|"marshalled to main"| panel
     cli["mavor CLI inside the bundle"] -->|"Unix socket"| ipc
@@ -489,27 +496,38 @@ Two defaults will silently break it, and both are Apple-documented:
 Neither produces an error. Both produce a HUD that is missing some of the time,
 which reads as flakiness rather than as a wrong constant.
 
-### 4.1 What moves out from below the seams
+### 4.1 Pure decision vs. effectful shell, and what moves out from below the seams
 
-Not one of these is optional, and none of them is served by adding an
-implementation behind an existing interface. Each becomes a small
-platform-selected function — the mechanism is the implementer's choice, the
-behavior is specified in [§5](#5-behavior-the-implementation-must-get-right).
+Every macOS-specific state decision is kept **pure and unit-testable on Linux**
+so the effectful macOS shells stay thin and mechanical:
+
+- **Pure decision functions** (no AppKit, CoreAudio, or TCC calls): platform
+  path resolution (defaulting to `~/Library/...` while honoring explicitly set
+  `XDG_*` variables; [OQ-MAC6](#decision-ledger)), Apple Silicon performance-core
+  thread clamping, permission-state transition and diagnostic-message mapping
+  (`granted` / `denied` / `unknown` -> action + System Settings pane),
+  minimum-OS version comparison, and `Maxrss` unit normalization.
+- **Effectful shells** (darwin-tagged only): the AppKit main-thread host
+  (`NSApplication`, `NSPanel`, optional Carbon hotkey), CoreAudio capture +
+  16 kHz resampler, `CGEventPost`/`NSPasteboard` output dispatcher, and
+  `CGPreflightPostEventAccess` / `AVCaptureDevice.authorizationStatus` probes.
+
+Below-the-seam items that become platform-selected functions (behavior specified
+in [§5](#5-behavior-the-implementation-must-get-right)):
 
 - **Paths.** One place decides config, cache, state, and runtime directories
   per platform. macOS defaults: `~/Library/Application Support/mavor` for
   config, `~/Library/Caches/mavor/models` for models,
   `~/Library/Logs/mavor/daemon.log` for the log, `$TMPDIR/mavor.sock` for the
-  socket. Whether an explicitly set `XDG_*` variable still wins is
-  [OQ-MAC6](#OQ-MAC6).
+  socket; any explicitly set `XDG_*` variable still wins ([OQ-MAC6](#decision-ledger)).
 - **Physical cores.** `sysctl hw.perflevel0.physicalcpu` on macOS
   ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)).
-- **Service management.** launchd instead of systemd, or a login item — see
-  [OQ-MAC5](#OQ-MAC5).
+- **Service management.** Login item vs. launchd — see [OQ-MAC5](#OQ-MAC5).
 - **Logs.** `mavor logs` reads the daemon log file on macOS. `log show` is a
   nice-to-have and not part of the first build.
-- **Ducking.** `NoopDucker`, and a ducking key switched on in a config file on
-  macOS warns rather than silently doing nothing.
+- **Ducking.** Local `[ducking]` gets `NoopDucker` and warns when enabled in
+  config rather than silently doing nothing; network `[ducking.osc]`
+  (`OSCDucker`) works unchanged over UDP.
 - **`doctor`.** A macOS check list, dominated by permissions
   ([§5.1](#51-permission-states-and-the-failure-path-for-each)).
 - **GPU probe.** `otool -L` plus a `metal` marker, or — better — lean entirely
@@ -599,16 +617,13 @@ wrong:
 > and clobbers the clipboard ([Apple Developer
 > Forums](https://developer.apple.com/forums/thread/706245)).
 >
-> mavor is unusually well placed here, because **it already writes the clipboard
-> on every emission and treats that as part of the contract**
-> ([`internal/output/output.go`](../../internal/output/output.go)). The
-> clipboard-and-paste strategy is therefore nearly free for it and destroys
-> nothing the user expected to keep. It is not the first choice — it depends on
-> synthesizing a modifier chord, and [§13](#13-what-i-could-not-confirm) records
-> an unverified report that modifier-bearing posts are the fragile case on
-> macOS 26 — but it is the fallback the implementer should reach for when plain
-> Unicode injection does not land in some application, rather than re-deriving
-> it under pressure.
+> mavor is unusually well placed here, because its shipped default output mode
+> is already paste-based ([`output-modes.md`](output-modes.md)) and its
+> clipboard-only mode writes the clipboard without typing. The
+> clipboard-and-Cmd-V strategy is therefore aligned with the Linux default,
+> while per-character Unicode injection covers `[output] mode = "typing"` —
+> subject to verifying whether modifier-bearing posts land reliably on current
+> macOS ([§13](#13-what-i-could-not-confirm)).
 
 ### 5.2 Degenerate cases, and what each one does
 
@@ -620,11 +635,10 @@ wrong:
   device.
 - **Intel vs Apple Silicon.** Both are buildable, and cgo cannot cross-compile,
   so both need a native build. See [OQ-MAC4](#OQ-MAC4).
-- **macOS older than the floor.** The floor is not a taste decision: see
-  [§6.2](#62-the-vendored-onnx-runtime-sets-the-macos-floor-at-265-on-apple-silicon).
-  Whatever it lands at, `mavor doctor` states it and `mavor daemon` refuses to
-  start below it with that number in the message, rather than failing later in
-  `dyld`.
+- **macOS older than the floor.** The vendored Apple Silicon dylibs declare
+  macOS 11.0 ([§6.2](#62-the-vendored-onnx-runtime-now-declares-macos-110-on-apple-silicon)).
+  `mavor doctor` states the floor and `mavor daemon` refuses to start below it
+  with that version in the message, rather than failing later in `dyld`.
 - **No window server** (SSH session, `launchd` daemon context): the `NSPanel`
   cannot be created. The overlay falls back to `Noop` exactly as it does when a
   compositor has no layer-shell
@@ -645,10 +659,10 @@ wrong:
 | :--- | :--- | :--- |
 | `advanced.threads` | `sysctl hw.perflevel0.physicalcpu`, clamped to ≥ 1 | threads; **performance cores only**, not `runtime.NumCPU()` ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | hotkey | unset — no hotkey is registered unless configured | the Linux default is also "no keybind until you write one" |
-| the ducking switch | `false`, and forced `false` on macOS with a warning when set | boolean |
+| local `[ducking] enabled` | `false`, and forced `false` on macOS with a warning when set | boolean (`[ducking.osc]` remains available over UDP) |
 | socket path | `$TMPDIR/mavor.sock`, directory mode `0700` | `$TMPDIR` is per-user on macOS |
 | permission re-check | on every emission, and at daemon start | not a timer; see [§5.1](#51-permission-states-and-the-failure-path-for-each) rule 2 |
-| macOS floor | stated by `doctor`, enforced at daemon start | see [OQ-MAC1](#OQ-MAC1) |
+| macOS floor | 11.0 on Apple Silicon (10.15 on Intel if built), stated by `doctor` and enforced at daemon start | guarded by a dylib `LC_BUILD_VERSION` test ([§6.2](#62-the-vendored-onnx-runtime-now-declares-macos-110-on-apple-silicon), [OQ-MAC1](#decision-ledger)) |
 
 ### 5.4 Ordering and one writer
 
@@ -713,7 +727,7 @@ Observable, on a Mac, by a human:
 ### 5.7 Audio capture is not a like-for-like swap
 
 `parec` is asked for 16 kHz mono s16le and delivers it
-([`internal/audio/audio.go#L50-L58`](../../internal/audio/audio.go#L50-L58)). **macOS
+([`internal/audio/audio.go#L57-L66`](../../internal/audio/audio.go#L57-L66)). **macOS
 will not do that.** Apple's own technote says the converter behind the HAL
 handles "ANY variant of the PCM formats… consequently, the device's sample rate
 should match the desired sample rate. If sample rate conversion is needed, it
@@ -742,7 +756,7 @@ The mechanism is the implementer's, and the two shapes have different costs.
 Homebrew package) keeps everything in one process and resamples for you.
 **Subprocess** — `ffmpeg -f avfoundation -i ":0" -ac 1 -ar 16000` — is the true
 `parec` analogue and slots directly into the existing injection point at
-[`internal/audio/audio.go#L45`](../../internal/audio/audio.go#L45), making the
+[`internal/audio/audio.go#L57`](../../internal/audio/audio.go#L57), making the
 change the same shape as swapping `parec`'s arguments; the price is a large
 GPL-licensed runtime dependency and unmeasured buffering latency. My leaning is
 in-process, because cgo is already the status quo
@@ -789,49 +803,50 @@ build it. **Out of scope for a first port**: it adds a Python toolchain to a
 user's setup path and a multi-second first-run compile, to accelerate a stage
 Metal already handles.
 
-### 6.2 The vendored ONNX Runtime sets the macOS floor at 26.5 on Apple Silicon
+### 6.2 The vendored ONNX Runtime now declares macOS 11.0 on Apple Silicon
 
-This is the finding that reorders the plan, and it is checkable without a Mac.
-[`../../go.mod`](../../go.mod) pins `sherpa-onnx-go-macos v1.13.7`; that module
-ships prebuilt dylibs for both architectures. Reading the Mach-O
-`LC_BUILD_VERSION` load command out of each, in this container, 2026-09-06:
+[`../../go.mod`](../../go.mod) pins `sherpa-onnx-go-macos/v2 v2.0.3`; that
+module ships prebuilt dylibs for both architectures. Reading the Mach-O
+`LC_BUILD_VERSION` load command out of each, in this container, 2026-12-17:
 
 | Library | arch | declared minimum macOS |
 | :--- | :--- | ---: |
-| `libonnxruntime.dylib` | arm64 | **26.5** |
+| `libonnxruntime.dylib` | arm64 | **11.0** |
 | `libsherpa-onnx-c-api.dylib` | arm64 | 11.0 |
-| `libonnxruntime.dylib` | x86_64 | **15.5** |
+| `libonnxruntime.dylib` | x86_64 | **10.15** |
 | `libsherpa-onnx-c-api.dylib` | x86_64 | 10.15 |
 
-`dyld` refuses to load a library whose minimum is newer than the running
-system. So mavor's **default** engine, as pinned today, would fail to launch on
-any Apple Silicon Mac below macOS 26.5 — and the number looks like a build-host
-accident (an ONNX Runtime CI job inheriting its runner's SDK) rather than a
-deliberate requirement, which means it can move on any module bump in either
-direction. Three ways out, none free: pin a `sherpa-onnx-go-macos` version
-whose ORT was built against an older SDK, vendor an ONNX Runtime built
-ourselves, or make whisper.cpp the macOS default and treat sherpa as opt-in.
-That is [OQ-MAC1](#OQ-MAC1), and my leaning is the third.
+Both arm64 dylibs now target macOS 11.0 (Big Sur, the first Apple Silicon OS),
+and mavor's default model (`whisper-base.en`) is already whisper.cpp rather than
+sherpa ([`internal/config/config.go#L32`](../../internal/config/config.go#L32)).
+macOS therefore keeps the single cgo-always build
+([`configuration-surface.md`](configuration-surface.md#4-the-build-is-cgo-always),
+[OQ-MAC1](#decision-ledger)) with Mach-O dylib staging (`@loader_path` +
+`install_name_tool`). Because an earlier module release (`v1.13.7`) accidentally
+shipped an arm64 `libonnxruntime.dylib` with a **26.5** floor from its CI
+runner's SDK, a unit test must assert `LC_BUILD_VERSION <= 11.0` on the
+vendored dylib so a future bump cannot silently narrow the supported fleet
+([§9](#9-risks) R3).
 
 ### 6.3 The `provider = "cpu"` hardcode is a Linux fact stated as a universal one
 
-[`internal/speech/sherpa.go#L765-L769`](../../internal/speech/sherpa.go#L765-L769)
-sets `provider := "cpu"` unconditionally, with a comment reading "The ONNX
-Runtime vendored by the sherpa-onnx Go binding is a CPU-only build shipping no
+[`internal/speech/sherpa.go#L880-L882`](../../internal/speech/sherpa.go#L880-L882)
+and [`#L1074-L1076`](../../internal/speech/sherpa.go#L1074-L1076) set
+`provider := "cpu"` unconditionally, with a comment reading "The ONNX Runtime
+vendored by the sherpa-onnx Go binding is a CPU-only build shipping no
 execution-provider libraries" —
 [`configuration-surface.md`](configuration-surface.md#9-chosen-for-you-threads-gpu-and-the-sherpa-provider)
 records the same, verified against `sherpa-onnx-go-linux` on 2026-09-05, and
 [`internal/speech/sherpa_test.go#L320`](../../internal/speech/sherpa_test.go#L320)
 asserts it with the comment "the vendored ONNX Runtime has no other."
 
-**On macOS that is false.** Verified 2026-09-06 against the pinned module:
-`libonnxruntime.dylib` (ORT 1.28.1) contains the CoreML execution provider —
-its source paths, its diagnostics, and a link to
-`/System/Library/Frameworks/CoreML.framework` — and `libsherpa-onnx-c-api.dylib`
-carries an import binding for `OrtSessionOptionsAppendExecutionProvider_CoreML`,
-so it was built without `SHERPA_ONNX_DISABLE_COREML`. sherpa-onnx accepts
-`provider="coreml"` and takes that branch on Apple platforms with
-`ORT_API_VERSION >= 15`
+**On macOS that is false.** Re-verified 2026-12-17 against
+`sherpa-onnx-go-macos/v2 v2.0.3`: `libonnxruntime.dylib` links
+`/System/Library/Frameworks/CoreML.framework` and exports
+`OrtSessionOptionsAppendExecutionProvider_CoreML`, and
+`libsherpa-onnx-c-api.dylib` imports that symbol, so it was built without
+`SHERPA_ONNX_DISABLE_COREML`. sherpa-onnx accepts `provider="coreml"` and takes
+that branch on Apple platforms with `ORT_API_VERSION >= 15`
 ([`provider.cc`](https://github.com/k2-fsa/sherpa-onnx/blob/master/sherpa-onnx/csrc/provider.cc),
 [`session.cc`](https://github.com/k2-fsa/sherpa-onnx/blob/master/sherpa-onnx/csrc/session.cc)).
 
@@ -848,7 +863,7 @@ so it was built without `SHERPA_ONNX_DISABLE_COREML`. sherpa-onnx accepts
 
 ### 6.4 The thread default is wrong on Apple Silicon, not merely unportable
 
-`PhysicalCores` ([`internal/config/config.go#L455`](../../internal/config/config.go#L455))
+`PhysicalCores` ([`internal/config/config.go#L789`](../../internal/config/config.go#L789))
 degrades to `runtime.NumCPU()` when `/sys` is unreadable, so a macOS build
 compiles and runs — and produces the wrong number twice over.
 
@@ -989,13 +1004,13 @@ the Linux architecture exactly and costs nothing.
 milestone regardless of the eventual answer, because it unblocks everything
 else while the hotkey question is open.
 
-**Ship the macOS build without sherpa, whisper.cpp only.** Deletes the ORT
-minimum-OS problem ([§6.2](#62-the-vendored-onnx-runtime-sets-the-macos-floor-at-265-on-apple-silicon)),
-deletes the dylib staging and `@loader_path` work, and — because whisper.cpp
-gets Metal from Homebrew — probably deletes no performance either.
-**Not rejected; it is my leaning on [OQ-MAC1](#OQ-MAC1).** The cost is that
-macOS and Linux would ship different default engines, which is a real
-divergence in a project whose config surface was just unified.
+**Ship the macOS build without sherpa, whisper.cpp only.** Deletes the Mach-O
+dylib staging and `@loader_path` rewriting, at the cost of splitting mavor's
+single cgo-always build ([`configuration-surface.md`](configuration-surface.md#4-the-build-is-cgo-always))
+and making the sherpa model catalog unreachable on macOS. **Rejected**
+([OQ-MAC1](#decision-ledger)): `sherpa-onnx-go-macos/v2 v2.0.3` lowered the
+arm64 ORT floor to macOS 11.0, removing the only hard blocker to keeping one
+unified build across platforms.
 
 **Wait.** Do none of this, and revisit when someone actually wants to dictate on
 a Mac. **This is the null alternative and it is not obviously wrong** — see
@@ -1015,7 +1030,7 @@ re-checkable.
 | **R5.** Notarization breaks a release at the worst time (expired certificate, Apple-side outage, a new hardened-runtime requirement) | Notarize on every tag from the start, never only on the release the user is waiting for |
 | **R6.** The AppKit main-thread inversion destabilizes the Linux daemon during refactoring | The inversion lives entirely in `runDaemon`'s platform-selected entry point; `daemon.Daemon` keeps its current signature and its tests, which do not know a main thread exists |
 | **R7.** Carbon hotkey registration turns out to need Accessibility after all, or modifier-bearing synthetic events are dropped on current macOS | Both are unverified claims ([§13](#13-what-i-could-not-confirm)) and both are cheap to test. Fold them into the step-one spike, where a bad answer costs a day rather than a milestone |
-| **R8.** The macOS port bit-rots because CI cannot build it | A macOS job that compiles and runs unit tests, from the first commit of the port. Note that [`../roadmap.md`](../roadmap.md) records CI has never run at all — that thread blocks this one |
+| **R8.** The macOS port bit-rots because CI only builds Linux | Add a macOS job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) that compiles and runs unit tests from the first commit of the port |
 | **R9.** A denied microphone produces silence rather than an error, so mavor transcribes nothing and reports nothing | The non-silence check in [§5.1](#51-permission-states-and-the-failure-path-for-each) rule 6. This is cheap, and it is the only thing standing between the user and a tool that appears to work and does nothing |
 
 ---
@@ -1058,9 +1073,10 @@ predicated on it, and the yabai thread is a live report that it may not.
 **Two.** Make the tree compile for darwin. Introduce the platform axis: guard
 `internal/wayland`, give `internal/overlay` a `Noop` on darwin, split the paths
 and the core count out from below the seam
-([§4.1](#41-what-moves-out-from-below-the-seams)), create the socket directory,
-fix the `Maxrss` units. No new behavior on macOS; no behavior change on Linux.
-This is the largest commit and the least interesting one.
+([§4.1](#41-pure-decision-vs-effectful-shell-and-what-moves-out-from-below-the-seams)),
+create the socket directory, fix the `Maxrss` units. No new behavior on macOS;
+no behavior change on Linux. This is the largest commit and the least
+interesting one.
 
 **Three.** Audio in, text out, no HUD and no hotkey: a `Recorder` that captures
 at the device rate and resamples to 16 kHz
@@ -1090,109 +1106,58 @@ none of it is usable by anyone else.
 
 ## 12. Open Questions
 
-1. 💬 **OQ-MAC1: Which engine is the macOS default?** The vendored ONNX Runtime
-   for `darwin/arm64` declares a minimum of macOS 26.5
-   ([§6.2](#62-the-vendored-onnx-runtime-sets-the-macos-floor-at-265-on-apple-silicon)),
-   so shipping sherpa as the default puts the macOS floor at a release only
-   months old, excluding nearly every Mac in service. This decides the supported
-   fleet, whether
-   [`../../scripts/sherpa-libs.sh`](../../scripts/sherpa-libs.sh) and the
-   `@loader_path` work are in scope at all, and whether macOS and Linux ship
-   different defaults.
+1. 💬 **OQ-MAC2: Is someone willing to own an Apple Developer Program membership ($99/yr) and per-release notarization?**
 
-   <!-- vantage: oq id=OQ-MAC1 leaning="whisper.cpp is the macOS default and sherpa is opt-in — Homebrew's whisper.cpp already has Metal, and it removes the 26.5 floor, the dylib staging and the rpath rewriting in one move. Divergent defaults across platforms is the price." -->
+   A user downloads mavor on macOS and tries to grant Accessibility so it can type. Without a paid Developer ID signature, TCC degrades the grant to an exact binary hash that breaks on every rebuild, and Homebrew refuses unnotarized casks. Starting the port without a permanent signing owner ships a broken permission loop.
 
-   _Leaning:_ whisper.cpp as the macOS default, sherpa opt-in. It removes the
-   floor, the dylib staging and the `@loader_path` work at once, and Homebrew's
-   whisper.cpp is already Metal-accelerated. The cost is that the two platforms
-   would disagree about the default engine.
+   - **A — Defer macOS until someone owns the membership.** Keep this design parked; write no macOS code until a maintainer commits to the $99/yr membership and release notarization.
+   - **B — Commit to Apple Developer Program ownership and start.** Approve the $99/yr membership and notarization pipeline, then run the [§11](#11-what-i-would-build-in-order) step-1 TCC spike.
+
+   <!-- vantage: question id=OQ-MAC2 leaning="A (Defer macOS until someone owns the membership) — without a stable Developer ID signature, TCC defeats the product on every update, so a 'no' here is a 'no' to the port." -->
+
+   _Leaning:_ A (Defer macOS until someone owns the membership) — without a stable Developer ID signature, TCC defeats the product on every update, so a "no" here is a "no" to the port. _(Designer's leaning; owner may overturn.)_
 
    **Answer:**
    > _(empty — fill in when decided)_
 
-2. 💬 **OQ-MAC2: Is someone willing to own an Apple Developer Program
-   membership, forever?** 99 USD a year, plus a notarization step on every
-   release ([§7](#7-distribution-and-what-it-costs-every-release)). This is the
-   closure question: a "no" makes the shipped artifact ad-hoc-signed, which
-   walks straight into
-   [§3.1](#31-tcc-keys-permission-to-a-signature-and-a-bare-binary-is-barely-addressable),
-   and the honest response to a "no" is not to start.
+2. 💬 **OQ-MAC3: If macOS proceeds, should mavor own the global hotkey or delegate it?**
 
-   <!-- vantage: oq id=OQ-MAC2 leaning="Answer this before any code is written. Without a stable signing identity the permission model defeats the product, so a 'no' here is a 'no' to the whole port rather than a smaller version of it." -->
+   A Mac user installs mavor and wants push-to-talk. On Linux the compositor binds `mavor start`/`mavor stop`, so mavor has zero hotkey code. On macOS, owning a Carbon `RegisterEventHotKey` hotkey adds a new config key, a hand-written cgo shim, and no modifier-only chords, while delegating requires a third-party app like Karabiner, Hammerspoon, `skhd`, or Raycast.
 
-   _Leaning:_ answer it first. Without a stable signing identity the permission
-   model defeats the product, so a "no" is a "no" to the port, not to a feature
-   of it.
+   - **A — Delegate for the first macOS release, add built-in later.** Keep the daemon identical to Linux at first and document third-party bindings; add Carbon hotkeys later if demanded.
+   - **B — Build Carbon `RegisterEventHotKey` into the first release.** Ship self-contained push-to-talk out of the box, after verifying in step 1 that Carbon requires no extra permission.
+
+   <!-- vantage: question id=OQ-MAC3 leaning="A (Delegate for the first macOS release, add built-in later) — delegation costs zero code, unblocks earlier milestones, and avoids blocking on unverified Carbon permission behavior." -->
+
+   _Leaning:_ A (Delegate for the first macOS release, add built-in later) — delegation costs zero code, unblocks earlier milestones, and avoids blocking on unverified Carbon permission behavior. _(Designer's leaning; owner may overturn.)_
 
    **Answer:**
    > _(empty — fill in when decided)_
 
-3. 💬 **OQ-MAC3: Does mavor own the global hotkey, or delegate it?**
-   `RegisterEventHotKey` is reportedly permission-free and does support press
-   and release, but brings Carbon, a config surface, a main-thread run loop, no
-   modifier-only chords, and a hand-written cgo shim because the obvious Go
-   library now uses an event tap instead ([§3.3](#33-there-is-no-compositor-config-file-the-keybind-moves-inside)).
-   Delegating to Karabiner-Elements, Hammerspoon, `skhd` or Raycast costs no
-   code and preserves the Linux architecture exactly, at the price of a
-   third-party dependency in the setup instructions.
+3. 💬 **OQ-MAC4: If macOS proceeds, should releases target Apple Silicon only or Intel too?**
 
-   <!-- vantage: oq id=OQ-MAC3 leaning="Delegate for the first release, then add a built-in hotkey once the rest is proven. Delegation is free, unblocks every earlier step, and the built-in version can arrive later without changing anything the daemon does — which also means the unverified claim that Carbon needs no permission does not have to be settled first." -->
+   Because mavor is cgo-always, each macOS architecture needs a native CI runner and build. On Intel Macs, Homebrew's `ggml` disables Metal, so accurate dictation models run CPU-only and slowly, while maintaining a second darwin architecture doubles release-matrix and dylib-staging cost.
 
-   _Leaning:_ delegate first, build it in later. Delegation costs nothing and
-   unblocks steps three through five; the built-in hotkey can arrive afterwards
-   without changing anything downstream of the state machine — and it means the
-   unverified "Carbon needs no permission" claim does not have to be settled
-   before anything else can move.
+   - **A — Apple Silicon (`darwin/arm64`) only.** Ship one fast Metal-accelerated macOS target and avoid maintaining a slow, unaccelerated Intel release.
+   - **B — Ship both Apple Silicon and Intel (`darwin/amd64`).** Maintain two native macOS builds so Intel Mac users can install mavor despite CPU-only whisper.cpp latency.
+
+   <!-- vantage: question id=OQ-MAC4 leaning="A (Apple Silicon only) — Intel gets no Metal from packaged ggml, which is where dictation latency comes from, and doubles native release cost for a degraded experience." -->
+
+   _Leaning:_ A (Apple Silicon only) — Intel gets no Metal from packaged `ggml`, which is where dictation latency comes from, and doubles native release cost for a degraded experience. _(Designer's leaning; owner may overturn.)_
 
    **Answer:**
    > _(empty — fill in when decided)_
 
-4. 💬 **OQ-MAC4: Apple Silicon only, or Intel too?** cgo cannot cross-compile,
-   so each architecture needs a native build
-   ([`../../.goreleaser.yaml`](../../.goreleaser.yaml) already documents the
-   same wall for linux/arm64). Intel doubles the release matrix, gets no Metal
-   from Homebrew's `ggml` formula
-   ([§6.1](#61-whispercpp-gets-metal-for-free-core-ml-is-opt-in-and-costs-a-step)),
-   and would run the accurate models slowly enough to be unusable.
+4. 💬 **OQ-MAC5: Should `mavor.app` run as a Login Item owning the daemon, or be managed by a `launchd` LaunchAgent?**
 
-   <!-- vantage: oq id=OQ-MAC4 leaning="Apple Silicon only. Intel Macs get no Metal from the packaged ggml, which is exactly where dictation latency comes from, and the second native build doubles release cost for a platform the product would serve badly." -->
+   A Mac user runs `mavor service install` expecting dictation to start at login. `launchd`-started bare binaries have a documented history of TCC denials unless wired to a bundle via `AssociatedBundleIdentifiers`, whereas running `mavor.app` as a Login Item matches macOS's TCC model at the cost that quitting the app stops dictation.
 
-   _Leaning:_ Apple Silicon only. Intel gets no Metal from the packaged `ggml`,
-   which is where the latency comes from, and a second native build doubles the
-   release cost for a platform mavor would serve badly.
+   - **A — `mavor.app` is the daemon process and registers as a Login Item.** `launchd` manages nothing; the symlinked CLI inside the bundle still talks over the Unix socket.
+   - **B — Use a `launchd` LaunchAgent with `AssociatedBundleIdentifiers`.** Mirror Linux systemd `KeepAlive` restart behavior, contingent on verifying TCC microphone prompts from a LaunchAgent.
 
-   **Answer:**
-   > _(empty — fill in when decided)_
+   <!-- vantage: question id=OQ-MAC5 leaning="A (mavor.app is the daemon process and registers as a Login Item) — it matches macOS TCC attribution cleanly and keeps the CLI unchanged over the Unix socket." -->
 
-5. 💬 **OQ-MAC5: Does a daemon-plus-CLI architecture survive on macOS, or does
-   the `.app` become the process?** launchd-launched bare binaries have a
-   documented history of TCC trouble
-   ([§3.1](#31-tcc-keys-permission-to-a-signature-and-a-bare-binary-is-barely-addressable)),
-   and a login-item `.app` that holds the daemon internally sidesteps it — at
-   the cost that `mavor service install` means something different on each
-   platform, and that quitting the app kills dictation. This decides what
-   [`cmd/mavor/service_cmd.go`](../../cmd/mavor/service_cmd.go) becomes.
-
-   <!-- vantage: oq id=OQ-MAC5 leaning="The .app is the process and registers itself as a login item; launchd manages nothing. It is the shape macOS actually supports, and the CLI keeps working because it only ever talks to the socket." -->
-
-   _Leaning:_ the `.app` is the process and registers itself as a login item;
-   launchd manages nothing. That is the shape the platform supports, and the
-   CLI is unaffected because it only ever talks to the socket.
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-6. 💬 🤷 **OQ-MAC6: Do XDG environment variables still win on macOS when
-   explicitly set?** Honoring them respects users who have deliberately
-   arranged their Mac that way; ignoring them makes the platform's behavior
-   predictable and the documentation shorter. Low stakes either way, and purely
-   a matter of taste about whose expectation to privilege.
-
-   <!-- vantage: oq id=OQ-MAC6 leaning="Honor an explicitly set XDG_* variable on macOS and default to ~/Library otherwise — it costs one conditional and never surprises anyone who did not set the variable. Pure preference; I have no technical argument either way." -->
-
-   _Leaning:_ honor them when explicitly set, default to `~/Library` otherwise.
-   Costs one conditional and surprises nobody who did not set the variable. I
-   have no technical argument either way.
+   _Leaning:_ A (`mavor.app` is the daemon process and registers as a Login Item) — it matches macOS TCC attribution cleanly and keeps the CLI unchanged over the Unix socket. _(Designer's leaning; owner may overturn.)_
 
    **Answer:**
    > _(empty — fill in when decided)_
@@ -1210,10 +1175,10 @@ before treating it as settled:
   documents the *bare binary* failing there; the bundled case is the assumption
   the whole plan rests on, which is why it is step one of
   [§11](#11-what-i-would-build-in-order) rather than a footnote.
-- **Whether `dyld` refuses the arm64 `libonnxruntime.dylib` on a pre-26.5 Mac.**
-  The `LC_BUILD_VERSION` minimum is read directly from the file and is not in
-  doubt; the enforcement behavior is stated from documented `dyld` behavior, not
-  observed.
+- **Whether `dyld` loads the `v2.0.3` arm64 `libonnxruntime.dylib` cleanly on
+  older Apple Silicon macOS versions down to 11.0.** The `LC_BUILD_VERSION`
+  minimum (`11.0`) is read directly from the file and is not in doubt; runtime
+  loading after `@loader_path` rewriting is not yet observed on a Mac.
 - **Homebrew's `whisper-cli` reporting Metal on an Apple Silicon Mac.** Read
   from the formula and the ggml CMake defaults, not from running the binary.
 - **That Carbon's `RegisterEventHotKey` needs no permission.** Apple documents
@@ -1227,8 +1192,8 @@ before treating it as settled:
   uncorroborated report claims they are dropped for daemons without a full
   signature while bare-key posts still work. The underlying gate it names is
   real; the regression is one source. This decides whether the
-  clipboard-and-paste fallback in
-  [§5.1](#51-permission-states-and-the-failure-path-for-each) exists.
+  clipboard-and-paste path in
+  [§5.1](#51-permission-states-and-the-failure-path-for-each) lands cleanly.
 - **Whether writing text through the accessibility tree is viable anywhere
   useful.** Rejected in [§8](#8-alternatives-considered) on shape, not on a
   measurement.
@@ -1249,7 +1214,8 @@ before treating it as settled:
   all.** No source either way. It is the failure mode
   [OQ-MAC5](#OQ-MAC5) exists to avoid.
 - **Whether macOS offers any supported per-application volume control.** I
-  could not find one, which is why ducking is a non-goal rather than a gap.
+  could not find one, which is why local ducking is a non-goal rather than a
+  gap (network `[ducking.osc]` works over UDP).
 - **Every performance claim about CoreML and Metal.** The numbers in
   [§6](#6-inference-on-apple-hardware) are other people's, on other people's
   machines, and none of them came from the model set mavor actually ships.
@@ -1260,9 +1226,7 @@ before treating it as settled:
 
 ## Decision Ledger
 
-Nothing has been ruled on. Every decision in this doc is live in
-[§12](#12-open-questions).
-
-| ID | Ruling / Decision | Date | Settled in |
-| :--- | :--- | :--- | :--- |
-| — | _No question answered yet._ | — | — |
+| ID | Ruling / Decision | Date | Settled in | Built |
+| :--- | :--- | :--- | :--- | :--- |
+| OQ-MAC1 | Keep mavor's single cgo-always build on macOS with Mach-O dylib staging (`@loader_path` + `install_name_tool`), using the same default model as Linux (`whisper-base.en`, or whatever [`llm-oriented-model-selection.md`](llm-oriented-model-selection.md#OQ-MOD3) settles) and guarding the arm64 `LC_BUILD_VERSION <= 11.0` floor in a unit test; `sherpa-onnx-go-macos/v2 v2.0.3` eliminated the earlier 26.5 SDK floor. _(Designer's decision aligned with [`configuration-surface.md`](configuration-surface.md#4-the-build-is-cgo-always); owner may overturn.)_ | 2026-12-17 | [§1](#1-the-verdict), [§6.2](#62-the-vendored-onnx-runtime-now-declares-macos-110-on-apple-silicon) | No |
+| OQ-MAC6 | Honor explicitly set `XDG_*` environment variables on macOS and default to `~/Library/...` (`Application Support`, `Caches`, `Logs`) otherwise. _(Designer's decision following standard macOS CLI convention; owner may overturn.)_ | 2026-12-17 | [§4.1](#41-pure-decision-vs-effectful-shell-and-what-moves-out-from-below-the-seams) | No |
