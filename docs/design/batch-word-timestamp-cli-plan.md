@@ -9,7 +9,7 @@ next: "Implement Task s1 (WAV inspection and pure word-timestamp core in interna
 
 # Plan: Headless batch word-timestamp CLI (`mavor transcribe`)
 
-**Status:** 2026-12-17. Completed against the tree, written against `e74fdbe`.
+**Status:** 2026-12-17. Completed against the tree, written against `44e7e39`.
 **Design:** [`batch-word-timestamp-cli.md`](batch-word-timestamp-cli.md).
 
 **Precedence:**
@@ -81,7 +81,7 @@ next: "Implement Task s1 (WAV inspection and pure word-timestamp core in interna
   - `sherpa-onnx` token aggregation: start new word on SentencePiece `▁` (`\u2581`) or leading ASCII space; `endSec` is last token's `timestamp + duration` when `Durations` is populated, else next word's `startSec` (capped at `durationSec`) with `EndSecInferred = true`; `prob` is `exp(mean(YsLogProbs))` clamped to `[0.0, 1.0]` when `YsLogProbs` is present, else `nil`.
   - `whisper.cpp` token aggregation: skip `[_BEG_]`, `[_TT_*]`, `<|...|>`; drop `[BLANK_AUDIO]`, `(music)`, `*coughs*`; group leading-space subwords; convert ms `from`/`to` to seconds; geometric mean `exp(mean(ln(max(p, 1e-12))))`.
   - `StitchWordChunks`: shift by chunk `StartSec`; concatenate silence-split chunks; for overlapping chunks align longest matching normalized suffix/prefix, keep left words up to overlap midpoint and right words after, clamp monotonic `0 <= startSec <= endSec <= durationSec`.
-- **Preconditions:** clean worktree on `e74fdbe`; stop and report on non-cosmetic drift.
+- **Preconditions:** clean worktree on `44e7e39`; stop and report on non-cosmetic drift.
 - **Tests first:** add `TestInspectWAV` in `internal/audio/wavheader_test.go` and `internal/speech/words_test.go`:
 
 ```go

@@ -1,7 +1,7 @@
 ---
 status: accepted
 stage: DECIDED
-next: "Write the companion implementation plan for `mavor transcribe` against the current tree"
+next: "Execute companion implementation plan batch-word-timestamp-cli-plan.md (starting with Task s1)"
 ---
 
 # Headless batch transcription reuses the speech seam, never the daemon
@@ -20,7 +20,7 @@ next: "Write the companion implementation plan for `mavor transcribe` against th
 
 **Needs your ruling:** None (designer decisions recorded in [Decision Ledger](#decision-ledger); owner may overturn).
 
-**Reads with:** [`model-benchmarks.md`](../reports/model-benchmarks.md) (measured CPU/GPU speed and CER), [`how-mavor-works.md`](../reference/how-mavor-works.md) (existing speech and placement seams).
+**Reads with:** [`batch-word-timestamp-cli-plan.md`](batch-word-timestamp-cli-plan.md) (completed companion implementation plan, ready for build), [`model-benchmarks.md`](../reports/model-benchmarks.md) (measured CPU/GPU speed and CER), [`how-mavor-works.md`](../reference/how-mavor-works.md) (existing speech and placement seams).
 
 ---
 
