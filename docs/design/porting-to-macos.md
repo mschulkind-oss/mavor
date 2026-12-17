@@ -13,7 +13,7 @@ vantage:
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-17. Audited against `fd5c889`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-17. Audited against `e422b22`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-17 against `fd5c889`, in this container, with the Go toolchain
+Verified 2026-12-17 against `e422b22`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Two files in `internal/wayland` block the build
@@ -135,7 +135,7 @@ time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-17 against
-`fd5c889`:
+`e422b22`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
@@ -183,7 +183,7 @@ these changes program behavior rather than build inputs.
 | :--- | :--- | :--- | :--- |
 | 1 | [`cmd/mavor/service_cmd.go#L14`](../../cmd/mavor/service_cmd.go#L14) | writes a **systemd** user unit to `~/.config/systemd/user/mavor.service` and drives `systemctl --user` | a login item or launchd `LaunchAgent` plist in `~/Library/LaunchAgents` — and a lifecycle ruling on whether launchd should manage the daemon at all ([OQ-MAC5](#OQ-MAC5)) |
 | 2 | [`cmd/mavor/logs_cmd.go#L47`](../../cmd/mavor/logs_cmd.go#L47) | prefers **journald** via `journalctl`, falling back to the log file | accept the file-only path macOS already falls back to (with unified-log `log show` deferred) |
-| 3 | [`internal/config/config.go#L824-L885`](../../internal/config/config.go#L824-L885) and [`internal/config/scratch.go#L49`](../../internal/config/scratch.go#L49) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` by default, while honoring explicitly set `XDG_*` variables ([OQ-MAC6](#decision-ledger)) |
+| 3 | [`internal/config/config.go#L824-L885`](../../internal/config/config.go#L824-L885), [`internal/config/scratch.go#L49`](../../internal/config/scratch.go#L49), [`internal/history/history.go#L48-L56`](../../internal/history/history.go#L48-L56), and [`cmd/mavor/paths_cmd.go#L51-L60`](../../cmd/mavor/paths_cmd.go#L51-L60) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` (including direct `XDG_STATE_HOME` fallbacks in `history` and `mavor paths`) | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` by default, while honoring explicitly set `XDG_*` variables ([OQ-MAC6](#decision-ledger)) |
 | 4 | [`internal/config/config.go#L789-L819`](../../internal/config/config.go#L789-L819) | physical-core count read from `/sys/devices/system/cpu/cpu*/topology/core_id` | `sysctl hw.perflevel0.physicalcpu` — and on Apple Silicon this is a *behavior* change, not a portability nicety ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | 5 | [`internal/config/config.go#L844-L866`](../../internal/config/config.go#L844-L866) and [`internal/ipc/ipc.go#L76`](../../internal/ipc/ipc.go#L76) | socket lands in `$XDG_RUNTIME_DIR`, else `/tmp/mavor-<uid>` — **and nothing creates that directory** | macOS never sets `XDG_RUNTIME_DIR`, so the first `mavor daemon` on a Mac fails in `net.Listen` on a missing directory. The fix is `$TMPDIR` (per-user on macOS) created `0700`, because `/tmp` is shared and the socket accepts dictation commands and returns transcripts |
 | 6 | [`cmd/mavor/gpu.go#L108-L166`](../../cmd/mavor/gpu.go#L108-L166) | falls back to parsing **`ldd`** output for `whisper`, `llama`, and `crispasr`, against markers for `cuda`/`vulkan`/`rocm`/`sycl` | `otool -L` and a `metal` marker (or relying on runtime `load_backend:` output) — with no metal entry, `doctor` on a Metal build reports no GPU |
@@ -517,8 +517,11 @@ Below-the-seam items that become platform-selected functions (behavior specified
 in [§5](#5-behavior-the-implementation-must-get-right)):
 
 - **Paths.** One place decides config, cache, state, and runtime directories
-  per platform. macOS defaults: `~/Library/Application Support/mavor` for
-  config, `~/Library/Caches/mavor/models` for models,
+  per platform (and `history`, `mavor paths --json`, and `mavor gc` all read
+  from it rather than duplicating `~/.local/state` fallbacks). macOS defaults:
+  `~/Library/Application Support/mavor` for config and state (including
+  `history.jsonl`), `~/Library/Caches/mavor/models` for models and
+  `~/Library/Caches/mavor-bench` for benchmark caches,
   `~/Library/Logs/mavor/daemon.log` for the log, `$TMPDIR/mavor.sock` for the
   socket; any explicitly set `XDG_*` variable still wins ([OQ-MAC6](#decision-ledger)).
 - **Physical cores.** `sysctl hw.perflevel0.physicalcpu` on macOS
@@ -728,7 +731,8 @@ Observable, on a Mac, by a human:
 6. Quitting and relaunching does not re-prompt. Installing an update signed
    with the same identity does not re-prompt.
 7. `mavor status` from a terminal answers, with the daemon running from the
-   `.app`.
+   `.app`, and `mavor paths --json` reports `~/Library/...` and
+   `$TMPDIR/mavor.sock` (or honors explicitly set `XDG_*` overrides).
 
 ### 5.7 Audio capture is not a like-for-like swap
 
