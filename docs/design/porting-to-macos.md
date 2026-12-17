@@ -13,11 +13,11 @@ vantage:
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-17. Audited against `77d56ec`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-17. Audited against `fd5c889`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
-**Why it matters.** [`../../AGENTS.md`](../../AGENTS.md) says porting is "a matter of implementing those, not of restructuring." On macOS, eight unguarded Linux assumptions sit below the seams, AppKit claims `main()`, and a bare CLI binary is effectively un-grantable for Accessibility on current macOS.
+**Why it matters.** [`../../AGENTS.md`](../../AGENTS.md) says "`audio.Recorder`, `speech.Transcriber`, `overlay.Overlay`, and `output.Dispatcher` are four independent interfaces, and only the last two are desktop-specific." On macOS, all four plus `audio.Ducker` and eight unguarded Linux assumptions sit below or across the seams, AppKit claims `main()`, and a bare CLI binary is effectively un-grantable for Accessibility on current macOS.
 
 **The shape.** A signed `mavor.app` bundle whose main thread runs `NSApplication` (hosting a non-activating `NSPanel` overlay and optional Carbon hotkey), while the existing daemon goroutine runs unchanged behind platform-selected seams and a pure path/permission/capability resolution layer.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-17 against `77d56ec`, in this container, with the Go toolchain
+Verified 2026-12-17 against `fd5c889`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Two files in `internal/wayland` block the build
@@ -135,15 +135,15 @@ time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-17 against
-`77d56ec`:
+`fd5c889`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
 | `audio.Recorder` | [`internal/audio/audio.go#L26`](../../internal/audio/audio.go#L26) | a `parec` child writing 16 kHz mono s16le WAV | capture plus **a resampler mavor does not have today** — macOS will not hand you 16 kHz ([§5.7](#57-audio-capture-is-not-a-like-for-like-swap)) — and a microphone grant with two different denial behaviors ([§5.1](#51-permission-states-and-the-failure-path-for-each)) |
 | `audio.Ducker` | [`internal/audio/ducking.go`](../../internal/audio/ducking.go) and [`internal/audio/osc.go`](../../internal/audio/osc.go) | `CommandDucker` (`pactl`/`wpctl`) plus `OSCDucker` (UDP network mixers), composed by `Duckers` | **local ducking is `NoopDucker`** (macOS exposes no supported per-app volume control; [§5.2](#52-degenerate-cases-and-what-each-one-does)), while `OSCDucker` is pure UDP and **already portable** |
-| `speech.Transcriber` | [`internal/speech/speech.go#L22`](../../internal/speech/speech.go#L22) | `whisper-cli`, supervised `whisper-server`, in-process sherpa-onnx, or `crisp-asr` | mostly portable — see [§6](#6-inference-on-apple-hardware) for Metal, Mach-O dylib staging, and Apple Silicon threads |
+| `speech.Transcriber` | [`internal/speech/speech.go#L22`](../../internal/speech/speech.go#L22) | `whisper-cli`, supervised `whisper-server`, in-process sherpa-onnx, or `crisp-asr` | mostly portable for `whisper.cpp` and `sherpa-onnx` ([§6](#6-inference-on-apple-hardware)); `crispasr` auto-install is currently Linux-only ([`cmd/mavor/crispasr_setup.go`](../../cmd/mavor/crispasr_setup.go)) |
 | `overlay.Overlay` | [`internal/overlay/overlay.go#L49`](../../internal/overlay/overlay.go#L49) | `overlay.WL` (`wlr-layer-shell`) and `overlay.X11` (passive GNOME XWayland HUD) | a non-activating `NSPanel`, which brings a main-thread requirement the interface cannot express ([§3.2](#32-appkit-owns-the-main-thread-and-so-does-the-hotkey)) |
-| `output.Dispatcher` | [`internal/output/output.go#L20`](../../internal/output/output.go#L20) | six modes ([`output-modes.md`](output-modes.md)): default paste-based (`NewPaste`), native/wtype typing (`NewNative`/`NewWayland`), or explicit copy-only (`wl-copy`/X11) | `CGEventPost` (Unicode typing or Cmd-V paste) plus `NSPasteboard` — and the narrow `PostEvent` grant that gates event posting |
+| `output.Dispatcher` | [`internal/output/output.go#L20`](../../internal/output/output.go#L20) | six modes ([`output-modes.md`](output-modes.md)): default paste-based (`NewPaste`), native/wtype typing (`NewNative`/`NewWayland`), or explicit copy-only (`wl-copy`/X11) | `CGEventPost` (`Cmd-V` paste or Unicode typing) plus `NSPasteboard` — and the narrow `PostEvent` grant that gates event posting (not needed for `copy-only`) |
 
 Two things about that table are good news and worth stating plainly, because
 the rest of this doc is not:
@@ -160,7 +160,7 @@ the rest of this doc is not:
   and [`internal/audio/osc.go`](../../internal/audio/osc.go) is pure UDP.
 
 **But the seams are still wired directly to Linux constructors.**
-[`cmd/mavor/main.go#L158-L164`](../../cmd/mavor/main.go#L158-L164) constructs
+[`cmd/mavor/main.go#L164`](../../cmd/mavor/main.go#L164) constructs
 `audio.NewParecRecorder` by name; `selectOutput` in
 [`cmd/mavor/main.go#L403-L436`](../../cmd/mavor/main.go#L403-L436) constructs
 Wayland and X11 dispatchers directly; and
@@ -346,8 +346,9 @@ the main thread. In Go the binding is `runtime.LockOSThread` called from an
 what "cause[s] the main function to be invoked on that thread"
 ([`runtime`](https://pkg.go.dev/runtime#LockOSThread)) — and it belongs in the
 overlay package rather than in every caller. **The `Overlay` interface cannot
-express "and I need your main thread," which is precisely the kind of structural
-requirement [`../../AGENTS.md`](../../AGENTS.md)'s claim says will not arise.**
+express "and I need your main thread," which is why macOS requires restructuring
+the daemon entry point rather than merely implementing the four interfaces
+[`../../AGENTS.md`](../../AGENTS.md) lists.**
 
 > [!IMPORTANT]
 > **An unbundled executable is not allowed to create windows at all.** Apple
@@ -550,7 +551,7 @@ start and re-checked at the point of use.
 | Grant | Needed for | Checked with | On denial |
 | :--- | :--- | :--- | :--- |
 | Microphone | any recording at all | `AVCaptureDevice.authorizationStatus` before capture, **and** a non-silence check after it | **Fatal to a dictation cycle.** The FSM goes to `Error`, the overlay shows the error pill, the log names the grant and the System Settings pane, and the daemon keeps running. Do not retry the capture; a denied grant does not become granted by trying again |
-| Accessibility (`PostEvent`) | `CGEventPost` typing | `CGPreflightPostEventAccess()` before emitting; `CGRequestPostEventAccess()` to ask | **Degrade, do not fail.** Skip typing, still write the clipboard, still write history, and tell the user once per daemon lifetime rather than once per utterance |
+| Accessibility (`PostEvent`) | `CGEventPost` delivery (`Cmd-V` in `paste-*` modes, or Unicode keystrokes in `type-*` modes; not needed for `copy-only`) | `CGPreflightPostEventAccess()` before emitting; `CGRequestPostEventAccess()` to ask | **Degrade, do not fail.** Skip `CGEventPost`, leave the transcript on `NSPasteboard` (do not restore or clear it in `paste-restore-previous`/`paste-clear`, and still write it in `type-*` as the recovery floor), still write history, and tell the user once per daemon lifetime rather than once per utterance |
 | Hotkey registration | push-to-talk, if mavor owns the hotkey | `RegisterEventHotKey`'s own status | **Degrade.** Log which combination was refused; IPC (`mavor start`) still drives everything. Never exit |
 
 Six rules follow, and each exists because the obvious implementation gets it
@@ -571,12 +572,14 @@ wrong:
    user can revoke Accessibility or the microphone in System Settings while the
    daemon runs. Every emission re-checks; a state change from `granted` to
    `denied` logs once at `WARN` and degrades from that point on.
-3. **The clipboard is the floor.** `output.Wayland` already runs typing and
+3. **The clipboard is the floor.** `output.Wayland` runs typing and optional
    copying independently and joins errors
-   ([`internal/output/output.go`](../../internal/output/output.go)). Keep that
-   exactly: on macOS the clipboard write has no permission gate at all, so it
-   is the one thing that always works, and it must never be skipped because
-   typing failed.
+   ([`internal/output/output.go`](../../internal/output/output.go)), and
+   `paste-*` / `copy-only` modes always write the clipboard. On macOS
+   `NSPasteboard` has no permission gate at all, so it is the one thing that
+   always works: when `PostEvent` is denied, skip `CGEventPost` and leave the
+   transcript on `NSPasteboard` (never restoring or clearing it) so the user
+   can paste manually instead of losing the utterance.
 4. **Never prompt during a dictation.** The system permission dialog steals
    focus, which destroys the text destination mavor was about to type into. All
    prompting happens in `mavor setup` and `mavor doctor`, never inside a
@@ -618,12 +621,13 @@ wrong:
 > Forums](https://developer.apple.com/forums/thread/706245)).
 >
 > mavor is unusually well placed here, because its shipped default output mode
-> is already paste-based ([`output-modes.md`](output-modes.md)) and its
-> clipboard-only mode writes the clipboard without typing. The
-> clipboard-and-Cmd-V strategy is therefore aligned with the Linux default,
-> while per-character Unicode injection covers `[output] mode = "typing"` —
-> subject to verifying whether modifier-bearing posts land reliably on current
-> macOS ([§13](#13-what-i-could-not-confirm)).
+> is already paste-based (`paste-leave-transcript`, [`output-modes.md`](output-modes.md))
+> and `copy-only` writes the clipboard without posting key events. The
+> `NSPasteboard`-plus-`Cmd-V` strategy is therefore aligned with the Linux
+> default (`paste-leave-transcript`, `paste-restore-previous`, `paste-clear`),
+> while per-character Unicode injection covers `type-only` and
+> `type-leave-transcript` — subject to verifying whether modifier-bearing posts
+> land reliably on current macOS ([§13](#13-what-i-could-not-confirm)).
 
 ### 5.2 Degenerate cases, and what each one does
 
@@ -657,6 +661,8 @@ wrong:
 
 | Knob | Default | Unit / notes |
 | :--- | :--- | :--- |
+| `output.mode` | `paste-leave-transcript` | same six modes as Linux ([`output-modes.md`](output-modes.md)); `copy-only` needs no `PostEvent` grant |
+| `output.paste_chord` | `cmd+v` on macOS | replaces Linux's `shift+insert` default ([`internal/config/config.go#L53`](../../internal/config/config.go#L53)) |
 | `advanced.threads` | `sysctl hw.perflevel0.physicalcpu`, clamped to ≥ 1 | threads; **performance cores only**, not `runtime.NumCPU()` ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | hotkey | unset — no hotkey is registered unless configured | the Linux default is also "no keybind until you write one" |
 | local `[ducking] enabled` | `false`, and forced `false` on macOS with a warning when set | boolean (`[ducking.osc]` remains available over UDP) |
@@ -712,8 +718,8 @@ Observable, on a Mac, by a human:
 2. Holding the configured hotkey shows the pill with a live waveform over
    whatever application is focused; the focused application does not lose
    focus, and its text cursor does not move.
-3. Releasing types the transcript into that application and leaves the same
-   text on the clipboard.
+3. Releasing pastes the transcript into that application and leaves the same
+   text on the clipboard (under the default `paste-leave-transcript` mode).
 4. Denying Accessibility and repeating step 2 still leaves the transcript on
    the clipboard and in `mavor history`, and says once in the log why nothing
    was typed.
@@ -990,13 +996,17 @@ precisely mavor's audience — and fails silently where it does not.
 **Rejected**, and I did not research the second shape far enough to rule it out
 on evidence rather than on shape ([§13](#13-what-i-could-not-confirm)).
 
-**Clipboard-and-paste instead of per-character injection.** Set `NSPasteboard`,
-synthesize Cmd-V, restore. Apple's DTS names it as one of the two strategies
-macro tools actually use, and the more reliable one for complex text
-([Apple Developer Forums](https://developer.apple.com/forums/thread/706245)).
-**Not rejected — held in reserve**, for the reasons in the warning in
-[§5.1](#51-permission-states-and-the-failure-path-for-each). It is the fallback,
-not the default, because it depends on a modifier chord landing.
+**Per-character Unicode injection as the macOS default instead of
+clipboard-and-paste.** Avoids synthesizing a modifier chord (`Cmd-V`) and never
+touches `NSPasteboard`, at the cost of `CGEventKeyboardSetUnicodeString`'s
+documented emoji and framework edge cases
+([Apple Developer Forums](https://developer.apple.com/forums/thread/706245)) and
+diverging from mavor's shipped `paste-leave-transcript` default
+([`output-modes.md`](output-modes.md)). **Rejected as the default; retained for
+`type-only` and `type-leave-transcript`** — and held as the fallback default
+only if the step-1 spike ([§11](#11-what-i-would-build-in-order)) finds that
+modifier-bearing `Cmd-V` posts are dropped on current macOS
+([§13](#13-what-i-could-not-confirm)).
 
 **Let a third-party hotkey tool drive `mavor start`/`mavor stop`.** Preserves
 the Linux architecture exactly and costs nothing.
