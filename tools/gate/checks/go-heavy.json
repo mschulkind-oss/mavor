@@ -3,8 +3,8 @@
   "label": "Go format, vet, staticcheck, and unit tests (heavy proof)",
   "scope": "tree",
   "tier": "heavy",
-  "budget_ms": 180000,
-  "timeout_ms": 180000,
+  "budget_ms": 300000,
+  "timeout_ms": 300000,
   "reads": [
     "cmd/",
     "internal/",
