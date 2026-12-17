@@ -36,10 +36,12 @@ Critical invariants (do not break):
   recording, with a visible warning and retained source (missing/incomplete
   backup retains the original error; startup, cancellation, CPU, and remote
   failures are excluded — see [qualified exception](docs/design/visible-model-initialization.md#the-qualified-exception)).
-  Default `after-stop` uses one final `Transcribe`; opt-in
-  [live-final modes](docs/design/incremental-final-transcription.md) finish main
-  work begun during capture, with complete-WAV replay on ordinary failure, but
-  no failed GPU request replay before qualified companion selection.
+  `after-stop` uses one final `Transcribe`;
+  [live-final modes](docs/reference/incremental-final-transcription.md)
+  (selected by default under `advanced.final_mode = "auto"` for catalog models)
+  finish main work begun during capture, with complete-WAV replay on ordinary
+  failure, but no failed GPU request replay before qualified companion
+  selection.
 - **`[BLANK_AUDIO]` is a transcript, not an error:** Whisper emits
   `[BLANK_AUDIO]`, `(machine whirring)`, and `*coughs*` as ordinary tokens.
   `speech.StripNonSpeech` must run *before* the daemon's empty-transcript guard.

@@ -75,7 +75,7 @@ Frozen signatures and exclusive lanes are in the durable parent contract handoff
   [system reference](../reference/how-mavor-works.md),
   [configuration design](../design/configuration-surface.md),
   [model choice](../choosing-a-model.md),
-  [incremental-final design](../design/incremental-final-transcription.md),
+  [incremental-final reference](../reference/incremental-final-transcription.md),
   [roadmap](../roadmap.md) and CLI status help. Old unconditional
   “preview never emits” / “always main” claims now need the qualified exception.
 - No new public config knobs required. Existing CPU fallback remains explicit,

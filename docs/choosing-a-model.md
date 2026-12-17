@@ -37,7 +37,7 @@ where that runtime runs. `mavor doctor` prints what it chose.
 
 ## Capabilities are not the selected execution mode
 
-[Native streaming and segment processing](./design/incremental-final-transcription.md#mode-definitions-and-compatibility)
+[Native streaming and segment processing](./reference/incremental-final-transcription.md#modes-and-eligibility)
 are different capabilities. Native streaming is intrinsic to the recognizer;
 segment processing is mavor's use of an offline recognizer on completed portions
 of audio. Offline `parakeet-tdt-0.6b-v2` does **not** become a native streaming

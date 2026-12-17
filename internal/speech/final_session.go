@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/incremental-final-transcription.md
+
 package speech
 
 import (

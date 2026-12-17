@@ -1,14 +1,13 @@
 ---
 status: accepted
-stage: BUILT
-next: "Parent integrates detached commit; retain broader quality and dispatch gaps"
-depends-on: [../plans/incremental-final-transcription-plan.md]
+stage: GRADUATED
+depends-on: [../reference/incremental-final-transcription.md]
 ---
 
 # Serial incremental final prototype tasks
 
-2026-10-01, base `779917b`. The catalog and runtime components are implemented; paced real-model evidence is recorded in the [prototype report](../reports/incremental-final-prototype.md). Behavior is in the
-[design](../design/incremental-final-transcription.md); concrete API signatures
+2026-10-01, base `779917b`. The catalog and runtime components are implemented; paced real-model evidence is recorded in the [prototype report](../reports/incremental-final-prototype.md). As-built behavior is in the
+[reference](../reference/incremental-final-transcription.md); concrete API signatures
 and exclusive ownership are in the durable workflow contract. No child agents
 or commits before final repair.
 

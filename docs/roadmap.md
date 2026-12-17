@@ -37,28 +37,26 @@ Ordering basis: consumer unblocks and release/operational hygiene first, then co
 
 7. [Default model selection for long-form prompts](design/llm-oriented-model-selection.md) — decides whether `whisper-base.en` remains default or `parakeet-tdt-0.6b-v2` replaces it.
 
-8. [Graduate incremental authoritative final recognition](design/incremental-final-transcription.md) — graduate the verified `final_mode` lifecycle docs into `docs/reference/` before widening model eligibility.
+8. [Packaging & distribution: Vulkan GPU and arm64 releases](design/packaging-and-distribution.md) — resolves whether `mavor` ships Vulkan `whisper.cpp` or `linux/arm64` release artifacts.
 
-9. [Packaging & distribution: Vulkan GPU and arm64 releases](design/packaging-and-distribution.md) — resolves whether `mavor` ships Vulkan `whisper.cpp` or `linux/arm64` release artifacts.
+9. Feed measured RTF numbers back into the model catalog — replaces placeholder `MeasuredRTF` tiers with values from `docs/reports/model-benchmarks.md` so `mavor models list --verbose` reports measured speedups.
 
-10. Feed measured RTF numbers back into the model catalog — replaces placeholder `MeasuredRTF` tiers with values from `docs/reports/model-benchmarks.md` so `mavor models list --verbose` reports measured speedups.
+10. Fix `formatFileSize` labeling MiB as `"MB"` — updates size formatting in `cmd/mavor` to report `MiB`/`GiB` accurately (or use base-1000) and updates affected CLI tests.
 
-11. Fix `formatFileSize` labeling MiB as `"MB"` — updates size formatting in `cmd/mavor` to report `MiB`/`GiB` accurately (or use base-1000) and updates affected CLI tests.
+11. Investigate larger Whisper models returning worse text than `base.en` — compare `whisper-cli` vs upstream behavior on `whisper-medium.en` and `whisper-large-v3` to fix truncation/looping on short clips.
 
-12. Investigate larger Whisper models returning worse text than `base.en` — compare `whisper-cli` vs upstream behavior on `whisper-medium.en` and `whisper-large-v3` to fix truncation/looping on short clips.
+12. Add remaining `mavor doctor` checks and catalog-vs-upstream comparison — surface stale config/unit warnings and check catalog entries against upstream model releases.
 
-13. Add remaining `mavor doctor` checks and catalog-vs-upstream comparison — surface stale config/unit warnings and check catalog entries against upstream model releases.
-
-14. Add language selection for multilingual models — expose `[speech]` / CLI language configuration for multilingual Whisper, Canary, and SenseVoice models.
+13. Add language selection for multilingual models — expose `[speech]` / CLI language configuration for multilingual Whisper, Canary, and SenseVoice models.
 
 ## Deferred / Long-Term Boundaries
 
-15. [Dictation workflow follow-ups](planning/dictation-workflows.md) — holds deferred CLI/IPC workflow questions.
+14. [Dictation workflow follow-ups](planning/dictation-workflows.md) — holds deferred CLI/IPC workflow questions.
 
-16. [Active-application output routing](design/active-application-output-routing.md) — deferred while universal dual-buffer paste covers terminal and GUI targets.
+15. [Active-application output routing](design/active-application-output-routing.md) — deferred while universal dual-buffer paste covers terminal and GUI targets.
 
-17. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
+16. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
 
-18. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
+17. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
 
-19. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.
+18. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.

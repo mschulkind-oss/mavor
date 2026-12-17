@@ -40,6 +40,10 @@ believe.
   the state machine, the side-effect listener, the five interfaces, the failure
   paths, and the invariants a maintainer breaks by accident. Carries a
   verification date and the commit it was checked against.
+- [**Incremental final transcription**](reference/incremental-final-transcription.md) —
+  as-built reference for `advanced.final_mode` (`auto`, `after-stop`,
+  `streaming`, `segments`), the single-reader capture pump, SHA-256 WAV
+  reconciliation, bounded segment cuts, and safe full-WAV replay.
 
 ## Reports
 

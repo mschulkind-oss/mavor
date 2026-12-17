@@ -23,7 +23,7 @@ summary: "Model evaluation criteria for long-form technical dictation to LLM cod
 
 **Needs your ruling:** [OQ-MOD3](#OQ-MOD3).
 
-**Reads with:** [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](./incremental-final-transcription.md) (opt-in live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
+**Reads with:** [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](../reference/incremental-final-transcription.md) (incremental live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
 
 ---
 

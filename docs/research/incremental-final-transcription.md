@@ -10,7 +10,7 @@ Source inspection, 2026-10-01, against `779917b`. The base sequence below is
 historical, not the opt-in implementation; subsequent recognition measurements
 are in the [prototype report](../reports/incremental-final-prototype.md). No recognition or latency
 measurements were performed in this contract phase. See the
-[design](../design/incremental-final-transcription.md) for settled behavior.
+[reference](../reference/incremental-final-transcription.md) for as-built behavior.
 
 ## The inspected base sequence
 

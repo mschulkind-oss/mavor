@@ -56,7 +56,9 @@ in milliseconds with no compositor and no audio server.
 | Transcript recovery log | `internal/history` (`Store`, `Entry`) |
 | Process wiring, every subcommand | `cmd/mavor` (`runDaemon` builds the daemon) |
 
-**Reads with:** [`../user-guide.md`](../user-guide.md) (the same system from the
+**Reads with:** [`incremental-final-transcription.md`](incremental-final-transcription.md)
+(live-final `streaming` and `segments` execution modes),
+[`../user-guide.md`](../user-guide.md) (the same system from the
 outside), [`../research/`](../research/) (domain notes on whisper.cpp, Wayland
 input and audio capture that back these choices).
 
@@ -187,12 +189,15 @@ Three things about this table are load-bearing:
 unchanged snapshot back. There is no "invalid transition" signal anywhere, which
 is what makes a duplicate `mavor stop` harmless.
 
-**Start no longer waits for the previous dictation.** A toggle while a
+**Start no longer waits for the previous dictation (in `after-stop` mode).** A toggle while a
 transcription is in flight opens a new recording; at most one recording exists,
 but any number of stopped cycles may be queued for output. This is the "stacked
 dictations" behavior: a follow-up thought is captured immediately and typed after
 the earlier one. The queue is bounded at `state.MaxPending`; a start beyond it is
-refused and logged rather than growing disk use without limit.
+refused and logged rather than growing disk use without limit. In live-final
+modes (`streaming` and `segments`), stacking is disabled because the single main
+recognizer stays held across capture — see
+[`incremental-final-transcription.md`](incremental-final-transcription.md#invariants-and-ownership).
 
 **The toggle and the push-to-talk pair are separate vocabularies over the same
 slot.** `Toggle` means "advance"; `RecordStart` and `RecordStop` name a direction
