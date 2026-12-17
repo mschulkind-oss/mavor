@@ -6,18 +6,18 @@ status: in-review
 stage: DESIGN
 next: "Rule OQ-MAC2 (Apple Developer Program ownership) before any macOS code; if yes, run the §11 step-1 TCC/CGEventPost spike and rule OQ-MAC3–OQ-MAC5"
 tags: [design, macos, porting, permissions, packaging, overlay, audio, tcc]
-summary: "What porting mavor to macOS actually costs: three files block the build (two in internal/wayland, one in internal/output), five seams need new implementations, eight Linux assumptions sit below those seams with no interface in front of them, and the platform's permission model turns a CLI daemon into a signed, notarized .app."
+summary: "What porting mavor to macOS actually costs: three files block the build (two in internal/wayland, one in internal/output), five seams need new implementations, nine Linux assumptions sit below those seams with no interface in front of them, and the platform's permission model turns a CLI daemon into a signed, notarized .app."
 vantage:
   status-chip: true
 ---
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-17. Audited against `55e0a60`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-17. Audited against `273ebc9`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
-**Why it matters.** [`../../AGENTS.md`](../../AGENTS.md) says "`audio.Recorder`, `speech.Transcriber`, `overlay.Overlay`, and `output.Dispatcher` are four independent interfaces, and only the last two are desktop-specific." On macOS, all four plus `audio.Ducker` and eight unguarded Linux assumptions sit below or across the seams, AppKit claims `main()`, and a bare CLI binary is effectively un-grantable for Accessibility on current macOS.
+**Why it matters.** [`../../AGENTS.md`](../../AGENTS.md) says "`audio.Recorder`, `speech.Transcriber`, `overlay.Overlay`, and `output.Dispatcher` are four independent interfaces, and only the last two are desktop-specific." On macOS, all four plus `audio.Ducker` and nine unguarded Linux assumptions sit below or across the seams, AppKit claims `main()`, and a bare CLI binary is effectively un-grantable for Accessibility on current macOS.
 
 **The shape.** A signed `mavor.app` bundle whose main thread runs `NSApplication` (hosting a non-activating `NSPanel` overlay and optional Carbon hotkey), while the existing daemon goroutine runs unchanged behind platform-selected seams and a pure path/permission/capability resolution layer.
 
@@ -43,8 +43,8 @@ expensive half.** Writing `audio.Recorder`, `speech.Transcriber`,
 `overlay.Overlay` and `output.Dispatcher` for macOS is real work but ordinary
 work — a few thousand lines of cgo against documented Apple APIs. The work that
 is *not* ordinary is everything the interfaces do not cover:
-[§2.3](#23-below-the-seam-eight-linux-assumptions-with-no-interface-in-front-of-them)
-counts eight platform dependencies with no seam in front of them, and
+[§2.3](#23-below-the-seam-nine-linux-assumptions-with-no-interface-in-front-of-them)
+counts nine platform dependencies with no seam in front of them, and
 [§3](#3-three-macos-facts-that-reshape-the-product) counts three platform facts
 that change the artifact mavor ships as.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-17 against `55e0a60`, in this container, with the Go toolchain
+Verified 2026-12-17 against `273ebc9`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Three files block the build: two in `internal/wayland` and one in `internal/output`
@@ -140,7 +140,7 @@ implementation behind it at the same time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-17 against
-`55e0a60`:
+`273ebc9`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
@@ -161,7 +161,7 @@ the rest of this doc is not:
   ~200 lines that put an `*image.RGBA` into a window.
 - **The IPC layer and OSC ducker are already portable.** [`internal/ipc`](../../internal/ipc)
   is `net.Listen("unix", …)` and JSON (needing only a socket directory created
-  on macOS; [§2.3](#23-below-the-seam-eight-linux-assumptions-with-no-interface-in-front-of-them)),
+  on macOS; [§2.3](#23-below-the-seam-nine-linux-assumptions-with-no-interface-in-front-of-them)),
   and [`internal/audio/osc.go`](../../internal/audio/osc.go) is pure UDP.
 
 **But the seams are still wired directly to Linux constructors.**
@@ -176,7 +176,7 @@ selects only between Linux `x11` and `wayland`. So "implement the interface" is
 preceded by introducing platform-selected constructors across audio, output,
 overlay, and history copy.
 
-### 2.3 Below the seam: eight Linux assumptions with no interface in front of them
+### 2.3 Below the seam: nine Linux assumptions with no interface in front of them
 
 **Below the seam** *(coined here)* — a platform dependency reached by code that
 is not behind one of mavor's five interfaces, and therefore not addressed by
@@ -188,12 +188,13 @@ these changes program behavior rather than build inputs.
 | :--- | :--- | :--- | :--- |
 | 1 | [`cmd/mavor/service_cmd.go#L14`](../../cmd/mavor/service_cmd.go#L14) and [`cmd/mavor/binpath.go#L68-L76`](../../cmd/mavor/binpath.go#L68-L76) | writes a **systemd** user unit to `~/.config/systemd/user/mavor.service`, drives `systemctl --user`, and gates `watchBinary` upgrade-restart (`exitUpgraded = 75`) on systemd's `INVOCATION_ID` | a login item or launchd `LaunchAgent` plist in `~/Library/LaunchAgents` — and a lifecycle ruling on whether launchd should manage the daemon at all ([OQ-MAC5](#OQ-MAC5)) |
 | 2 | [`cmd/mavor/logs_cmd.go#L47`](../../cmd/mavor/logs_cmd.go#L47) | prefers **journald** via `journalctl`, falling back to the log file | accept the file-only path macOS already falls back to (with unified-log `log show` deferred) |
-| 3 | [`internal/config/config.go#L824-L885`](../../internal/config/config.go#L824-L885), [`internal/config/scratch.go#L49`](../../internal/config/scratch.go#L49), [`internal/history/history.go#L48-L56`](../../internal/history/history.go#L48-L56), and [`cmd/mavor/paths_cmd.go#L51-L60`](../../cmd/mavor/paths_cmd.go#L51-L60) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` (including direct `XDG_STATE_HOME` fallbacks in `history` and `mavor paths`) | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` by default, while honoring explicitly set `XDG_*` variables ([OQ-MAC6](#decision-ledger)) |
+| 3 | [`internal/config/config.go#L824-L885`](../../internal/config/config.go#L824-L885), [`internal/config/scratch.go#L49`](../../internal/config/scratch.go#L49), [`internal/history/history.go#L48-L56`](../../internal/history/history.go#L48-L56), [`cmd/mavor/paths_cmd.go#L51-L60`](../../cmd/mavor/paths_cmd.go#L51-L60), and [`cmd/mavor/logs_cmd.go#L70-L76`](../../cmd/mavor/logs_cmd.go#L70-L76) | **XDG** paths throughout: `~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state` (including direct `XDG_STATE_HOME` fallbacks in `history`, `mavor paths`, and `mavor logs`) | `~/Library/Application Support`, `~/Library/Caches`, `~/Library/Logs` by default, while honoring explicitly set `XDG_*` variables ([OQ-MAC6](#decision-ledger)) |
 | 4 | [`internal/config/config.go#L789-L819`](../../internal/config/config.go#L789-L819) | physical-core count read from `/sys/devices/system/cpu/cpu*/topology/core_id` | `sysctl hw.perflevel0.physicalcpu` — and on Apple Silicon this is a *behavior* change, not a portability nicety ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | 5 | [`internal/config/config.go#L844-L866`](../../internal/config/config.go#L844-L866) and [`internal/ipc/ipc.go#L76`](../../internal/ipc/ipc.go#L76) | socket lands in `$XDG_RUNTIME_DIR`, else `/tmp/mavor-<uid>` — **and nothing creates that directory** | macOS never sets `XDG_RUNTIME_DIR`, so the first `mavor daemon` on a Mac fails in `net.Listen` on a missing directory. The fix is `$TMPDIR` (per-user on macOS) created `0700`, because `/tmp` is shared and the socket accepts dictation commands and returns transcripts |
 | 6 | [`cmd/mavor/gpu.go#L108-L166`](../../cmd/mavor/gpu.go#L108-L166) | falls back to parsing **`ldd`** output for `whisper`, `llama`, and `crispasr`, against markers for `cuda`/`vulkan`/`rocm`/`sycl` | `otool -L` and a `metal` marker (or relying on runtime `load_backend:` output) — with no metal entry, `doctor` on a Metal build reports no GPU |
 | 7 | [`cmd/mavor/doctor.go#L78-L80`](../../cmd/mavor/doctor.go#L78-L80), [`#L287-L295`](../../cmd/mavor/doctor.go#L287-L295), [`#L369-L410`](../../cmd/mavor/doctor.go#L369-L410) | checks `WAYLAND_DISPLAY`, `parec`, `wtype`, `wl-copy`; `--fix` shells `pacman`/`apt`/`dnf` under `sudo` | a wholly different check list — the permission states in [§5.1](#51-permission-states-and-the-failure-path-for-each) are what a macOS `doctor` is *for* — and never runs `sudo` |
 | 8 | [`cmd/mavor-bench/worker.go#L142`](../../cmd/mavor-bench/worker.go#L142) and [`cmd/mavor-bench/engines.go#L193`](../../cmd/mavor-bench/engines.go#L193) | `peakKB = int64(ru.Maxrss)` | `Maxrss` is **kilobytes on Linux and bytes on Darwin**. Every peak-memory number in a macOS benchmark run would be 1024× too large, silently, in a generated report. [`cmd/mavor-bench/machine.go#L57-L105`](../../cmd/mavor-bench/machine.go#L57-L105) reads `/proc/loadavg`, `/proc/cpuinfo`, and `/proc/meminfo` and already degrades to empty |
+| 9 | [`cmd/mavor/build_tags.go#L6-L8`](../../cmd/mavor/build_tags.go#L6-L8) and [`cmd/mavor/version.go#L16`](../../cmd/mavor/version.go#L16) | `defaultBuildTags()` hardcodes `"wayland,layer-shell,cgo"` for `mavor --version` and daemon startup logs | platform-selected build-tag string (`"appkit,cgo"` on darwin) so version output and startup logs do not claim a Wayland backend |
 
 Number 8 is the shape of this whole category: nothing crashes, nothing is
 caught by a test, and a published table is wrong by three orders of magnitude.
@@ -292,7 +293,7 @@ TCC relies on the bundle ID](https://developer.apple.com/forums/thread/698337),
 and a practitioner write-up at [TCC launchd
 woes](https://nunn.au/2023/11/28/tcc-launchd-woes)); the documented remedy is an
 `AssociatedBundleIdentifiers` key pointing the daemon at a bundle. So
-[§2.3](#23-below-the-seam-eight-linux-assumptions-with-no-interface-in-front-of-them)
+[§2.3](#23-below-the-seam-nine-linux-assumptions-with-no-interface-in-front-of-them)
 item 1 is not "swap systemd for launchd" — it is "decide whether the daemon is
 launched by launchd at all, or by the `.app` as a login item."
 
@@ -509,10 +510,12 @@ so the effectful macOS shells stay thin and mechanical:
 
 - **Pure decision functions** (no AppKit, CoreAudio, or TCC calls): platform
   path resolution (defaulting to `~/Library/...` while honoring explicitly set
-  `XDG_*` variables; [OQ-MAC6](#decision-ledger)), Apple Silicon performance-core
-  thread clamping, permission-state transition and diagnostic-message mapping
-  (`granted` / `denied` / `unknown` -> action + System Settings pane),
-  minimum-OS version comparison, and `Maxrss` unit normalization.
+  `XDG_*` variables; [OQ-MAC6](#decision-ledger)), platform-aware output config
+  defaults and validation (`output.clipboard_backend`, `output.paste_chord`),
+  Apple Silicon performance-core thread clamping, permission-state transition
+  and diagnostic-message mapping (`granted` / `denied` / `unknown` -> action +
+  System Settings pane), minimum-OS version comparison, and `Maxrss` unit
+  normalization.
 - **Effectful shells** (darwin-tagged only): the AppKit main-thread host
   (`NSApplication`, `NSPanel`, optional Carbon hotkey), CoreAudio capture +
   16 kHz resampler, `CGEventPost`/`NSPasteboard` output dispatcher, and
@@ -524,8 +527,8 @@ in [§5](#5-behavior-the-implementation-must-get-right)):
 - **Paths.** One place decides config, cache, state, and runtime directories
   per platform (and `history`, `FailedRecordingsDir()` in
   [`internal/config/scratch.go#L39`](../../internal/config/scratch.go#L39),
-  `mavor paths --json`, and `mavor gc` all read from it rather than duplicating
-  `~/.local/state` fallbacks). macOS defaults:
+  `mavor paths --json`, `mavor logs`, and `mavor gc` all read from it rather
+  than duplicating `~/.local/state` fallbacks). macOS defaults:
   `~/Library/Application Support/mavor` for config and state (including
   `history.jsonl` and `failed-recordings/`), `~/Library/Caches/mavor/models`
   for models and `~/Library/Caches/mavor-bench` for benchmark caches,
@@ -551,6 +554,10 @@ in [§5](#5-behavior-the-implementation-must-get-right)):
   signal" and which is platform-free.
 - **Benchmark harness.** `Maxrss` unit conversion by platform, and machine
   facts from `sysctl` instead of `/proc`.
+- **Build identity.** `defaultBuildTags()` in
+  [`cmd/mavor/build_tags.go#L6-L8`](../../cmd/mavor/build_tags.go#L6-L8) selects
+  `"appkit,cgo"` on darwin so `mavor --version` and daemon startup logs report
+  the actual backend.
 
 ---
 
@@ -671,7 +678,12 @@ wrong:
 - **Linux `config.toml` copied onto macOS (existing state)**: an unset
   `output.paste_chord` defaults to `cmd+v`, while an explicit Linux-only chord
   such as `shift+insert` fails config validation with an actionable error naming
-  `cmd+v` (Mac keyboards lack a standard `Insert` `CGKeyCode`). An explicit
+  `cmd+v` (Mac keyboards lack a standard `Insert` `CGKeyCode`). Likewise, an
+  unset `output.clipboard_backend` defaults to `pasteboard` on macOS, while an
+  explicit Linux-only value (`wayland` or `x11`, which `mavor config init`
+  writes on Linux) fails config validation with an actionable error naming
+  `pasteboard` (or omitting the key); `output.copy_command` remains an optional
+  paste-mode helper override and is ignored by `copy-only`. An explicit
   `paths.socket` or `XDG_RUNTIME_DIR` whose resolved socket path exceeds
   Darwin's 103-byte `sockaddr_un.sun_path` limit (104 bytes minus NUL) fails
   fast at validation/startup rather than with an opaque `bind` error.
@@ -700,6 +712,7 @@ wrong:
 | Knob | Default | Unit / notes |
 | :--- | :--- | :--- |
 | `output.mode` | `paste-leave-transcript` | same six modes as Linux ([`output-modes.md`](output-modes.md)); `copy-only` needs no `PostEvent` grant |
+| `output.clipboard_backend` | `pasteboard` on macOS | replaces Linux's `wayland` default ([`internal/config/config.go#L454`](../../internal/config/config.go#L454)); accepts `""` or `pasteboard` for all six modes, rejects Linux-only `wayland`/`x11` |
 | `output.paste_chord` | `cmd+v` on macOS | replaces Linux's `shift+insert` default ([`internal/config/config.go#L53`](../../internal/config/config.go#L53)) |
 | paste settlement window | `350 ms` | wait after `Cmd-V` before `paste-restore-previous` / `paste-clear` (matches Linux `LeaseDuration` at [`internal/output/paste.go#L235`](../../internal/output/paste.go#L235)), gated by `NSPasteboard.changeCount` |
 | `Emit` deadline | `3 s` paste/copy; length-proportional capped at `60 s` for `type-*` | check `ctx.Err()` before posting so a stalled pasteboard or event post cannot wedge the FSM in `Transcribing` |
