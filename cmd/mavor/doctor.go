@@ -153,6 +153,11 @@ func runSetup(force bool) error {
 		}
 	}
 
+	// Step 2b: CrispASR runtime binary (when a configured model uses CrispASR)
+	if _, err := ensureCrispASR(cfg, force); err != nil {
+		return fmt.Errorf("setup crispasr: %w", err)
+	}
+
 	// Step 3: Model cache directory
 	if err := os.MkdirAll(cfg.Paths.Models, 0o755); err != nil {
 		return fmt.Errorf("create model directory %s: %w", cfg.Paths.Models, err)
@@ -310,12 +315,6 @@ func getMissingTools(cfg config.Config) []string {
 				missing = append(missing, "llama-server")
 			}
 		}
-	case models.RuntimeCrisp:
-		if cfg.Advanced.Server == "" {
-			if _, err := exec.LookPath("crispasr"); err != nil {
-				missing = append(missing, "crispasr")
-			}
-		}
 	}
 	return missing
 }
@@ -449,14 +448,6 @@ func installSystemPackages(distro string, missing []string) error {
 		if m == "whisper-cli" {
 			if _, err := exec.LookPath("whisper-cli"); err != nil {
 				buildWhisperCpp()
-			}
-		} else if m == "crispasr" {
-			if _, err := exec.LookPath("crispasr"); err != nil {
-				fmt.Println("\n📦 crispasr is not packaged by system package managers.")
-				fmt.Println("   Install it to ~/.local/bin/crispasr with Vulkan GPU support by running:")
-				fmt.Println("     just install-crispasr")
-				fmt.Println("   Or download a prebuilt release from:")
-				fmt.Println("     https://github.com/CrispStrobe/CrispASR/releases")
 			}
 		}
 	}
@@ -718,8 +709,8 @@ func checkRuntime() (bool, string) {
 				return false, msg + " — llama-server is not in $PATH (fix: install llama.cpp / llama-cpp-vulkan, or set advanced.server)"
 			}
 		} else if sel.Runtime == models.RuntimeCrisp {
-			if _, err := exec.LookPath("crispasr"); err != nil {
-				return false, msg + " — crispasr is not in $PATH (fix: run 'just install-crispasr' or install from CrispASR releases, or set advanced.server)"
+			if _, err := speech.ResolveCrispBinary(); err != nil {
+				return false, msg + " — crispasr was not found in $PATH or ~/.local/bin (fix: run 'mavor setup' or 'mavor doctor --fix', or set advanced.server)"
 			}
 		} else if _, err := exec.LookPath("whisper-server"); err != nil {
 			return false, msg + " — whisper-server is not in $PATH (fix: install whisper.cpp, or set advanced.placement = \"subprocess\")"

@@ -3,9 +3,11 @@ package speech
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -115,4 +117,94 @@ func TestCrispServerInferenceRoundTrip(t *testing.T) {
 	if got != "Hello from Cohere Transcribe 2." {
 		t.Errorf("Transcribe = %q, want %q", got, "Hello from Cohere Transcribe 2.")
 	}
+}
+
+func TestResolveCrispBinary(t *testing.T) {
+	t.Run("prefers PATH when present", func(t *testing.T) {
+		pathDir := t.TempDir()
+		home := t.TempDir()
+		t.Setenv("PATH", pathDir)
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+
+		bin := filepath.Join(pathDir, "crispasr")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := ResolveCrispBinary()
+		if err != nil {
+			t.Fatalf("ResolveCrispBinary() error = %v", err)
+		}
+		if got != bin {
+			t.Errorf("ResolveCrispBinary() = %q, want %q", got, bin)
+		}
+	})
+
+	t.Run("falls back to ~/.local/bin/crispasr", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+
+		localBin := filepath.Join(home, ".local", "bin", "crispasr")
+		if err := os.MkdirAll(filepath.Dir(localBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(localBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := ResolveCrispBinary()
+		if err != nil {
+			t.Fatalf("ResolveCrispBinary() error = %v", err)
+		}
+		if got != localBin {
+			t.Errorf("ResolveCrispBinary() = %q, want %q", got, localBin)
+		}
+	})
+
+	t.Run("falls back to XDG_DATA_HOME/mavor/crispasr/crispasr", func(t *testing.T) {
+		home := t.TempDir()
+		dataHome := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_DATA_HOME", dataHome)
+
+		dataBin := filepath.Join(dataHome, "mavor", "crispasr", "crispasr")
+		if err := os.MkdirAll(filepath.Dir(dataBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dataBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := ResolveCrispBinary()
+		if err != nil {
+			t.Fatalf("ResolveCrispBinary() error = %v", err)
+		}
+		if got != dataBin {
+			t.Errorf("ResolveCrispBinary() = %q, want %q", got, dataBin)
+		}
+	})
+
+	t.Run("ignores non-executable file and returns ErrNotFound", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+
+		localBin := filepath.Join(home, ".local", "bin", "crispasr")
+		if err := os.MkdirAll(filepath.Dir(localBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(localBin, []byte("not-exec"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := ResolveCrispBinary()
+		if !errors.Is(err, exec.ErrNotFound) {
+			t.Errorf("ResolveCrispBinary() error = %v, want errors.Is(exec.ErrNotFound)", err)
+		}
+	})
 }

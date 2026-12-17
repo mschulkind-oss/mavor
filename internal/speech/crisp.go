@@ -6,7 +6,40 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+
+	"github.com/mschulkind-oss/mavor/internal/config"
 )
+
+// ResolveCrispBinary locates the crispasr executable, checking $PATH first and
+// then mavor's user-local installation locations (~/.local/bin/crispasr and
+// $XDG_DATA_HOME/mavor/crispasr/crispasr).
+func ResolveCrispBinary() (string, error) {
+	if path, err := exec.LookPath("crispasr"); err == nil {
+		return path, nil
+	}
+
+	var candidates []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "crispasr"))
+	}
+	candidates = append(candidates, filepath.Join(config.XDGDataHome(), "mavor", "crispasr", "crispasr"))
+
+	for _, c := range candidates {
+		if isExecutableFile(c) {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("crispasr not found in PATH or ~/.local/bin: %w", exec.ErrNotFound)
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode()&0o111 != 0
+}
 
 // CrispServerCommand constructs the exec.Cmd to start `crispasr --server` for
 // a GGUF/GGML speech model. CrispASR serves OpenAI/whisper.cpp-compatible
@@ -15,7 +48,7 @@ import (
 func CrispServerCommand(ctx context.Context, cfg SupervisorConfig) *exec.Cmd {
 	binary := cfg.BinaryPath
 	if binary == "" {
-		if path, err := exec.LookPath("crispasr"); err == nil {
+		if path, err := ResolveCrispBinary(); err == nil {
 			binary = path
 		} else {
 			binary = "crispasr"

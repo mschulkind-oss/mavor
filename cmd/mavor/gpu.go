@@ -11,6 +11,7 @@ import (
 
 	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/models"
+	"github.com/mschulkind-oss/mavor/internal/speech"
 )
 
 // GPU acceleration in mavor is a property of the build you are running, not of
@@ -156,7 +157,7 @@ func resolveLlamaBackends(startup, ldd string) []string {
 
 // crispGPUBackends probes crispasr for GPU backends via `--version` and `ldd`.
 func crispGPUBackends() []string {
-	path, err := exec.LookPath("crispasr")
+	path, err := speech.ResolveCrispBinary()
 	if err != nil {
 		return nil
 	}
