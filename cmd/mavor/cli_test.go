@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,7 @@ func TestRootHelpListsEveryCommand(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"daemon", "toggle", "start", "stop", "status", "doctor",
-		"setup", "config", "service", "models", "logs", "history", "version",
+		"setup", "config", "service", "models", "paths", "gc", "logs", "history", "version",
 	} {
 		if !strings.Contains(out, cmd) {
 			t.Errorf("help output missing command %q", cmd)
@@ -115,4 +116,27 @@ func execCLIErr(t *testing.T, args ...string) error {
 	t.Helper()
 	_, err := execCLI(t, args...)
 	return err
+}
+
+func TestSchemaDiscoveryJSON(t *testing.T) {
+	out, err := execCLI(t, "__schema")
+	if err != nil {
+		t.Fatalf("mavor __schema: %v\n%s", err, out)
+	}
+	var got cliSchema
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal __schema: %v\nout:\n%s", err, out)
+	}
+	if got.SchemaVersion != 1 || got.Name != "mavor" {
+		t.Errorf("unexpected schema header: %+v", got)
+	}
+	found := map[string]bool{}
+	for _, c := range got.Commands {
+		found[c.Name] = true
+	}
+	for _, want := range []string{"paths", "gc", "doctor", "models"} {
+		if !found[want] {
+			t.Errorf("__schema missing command %q", want)
+		}
+	}
 }

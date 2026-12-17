@@ -58,7 +58,8 @@ func newRootCmd() *cobra.Command {
 		newDaemonCmd(), newToggleCmd(), newStartCmd(), newStopCmd(),
 		newStatusCmd(), newLogsCmd(), newHistoryCmd(),
 	)
-	add(groupEnv, newConfigCmd(), newServiceCmd(), newModelsCmd(), newVersionCmd())
+	add(groupEnv, newConfigCmd(), newServiceCmd(), newModelsCmd(), newPathsCmd(), newGCCmd(), newVersionCmd())
+	root.AddCommand(newSchemaCmd(root))
 	return root
 }
 
