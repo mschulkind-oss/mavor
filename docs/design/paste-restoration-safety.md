@@ -1,161 +1,263 @@
 ---
 status: in-review
-next: "Rule OQ-PRS1 — pick how restoration learns the paste was consumed"
+stage: DESIGN
+next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contract"
 ---
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-10-15, uncommitted changes against `441a839`. MEASURED: the
-late-reader hazard reproduced on real headless Sway, and the registration
+**Status:** 2026-12-17, verified against `273ebc9`. MEASURED: the late-reader
+hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
-landed with a failing-then-passing regression. UNMEASURED: the host incident was
-never reproduced on the host, and no clipboard manager runs in the test harness,
-so the cliphist interaction below is reasoning from cliphist's watch-based design
-rather than a measurement.
+landed with a permanent regression in
+[`paste_test.go`](../../test/integration/paste_test.go). UNMEASURED: the
+original host incident was never reproduced on the host, and no clipboard
+manager runs in the test harness, so the `cliphist` interaction below is
+reasoned from its watch-based design rather than measured in CI.
 
-> **In short:** after pasting a transcript, `output.Paste` rewrites the user's
-> previous `CLIPBOARD` and `PRIMARY` on a 350 ms timer. Wayland selection
-> transfer is demand-driven, so a reader scheduled after that timer reads the
-> restored text instead of the transcript — the wrong thing gets pasted. The
-> timer needs to become evidence that the paste was consumed.
+> **In short:** In `paste-restore-previous`, `output.Paste` restores the user's
+> previous `CLIPBOARD` and `PRIMARY` on a 350 ms timer. Because Wayland
+> selection transfer is demand-driven, a reader scheduled after that timer reads
+> the restored text instead of the transcript — the wrong thing gets pasted.
+> Restoration needs a consumption receipt, not a stopwatch.
 
-**Reads with:** [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md)
-(the driver, its principles and its current defaults),
+**Why it matters.** Since [`output-modes.md`](./output-modes.md) (`D2`,
+2026-10-16) made `paste-leave-transcript` the default, default-config users no
+longer hit this race. Users who opt into `paste-restore-previous` still do, and
+a lost race silently pastes stale text with no warning in the logs.
+
+**The shape.** An in-process `zwlr_data_control_manager_v1` source in
+`internal/wayland` serves the active transcript during `Emit`, turning `send`
+events into exact receipts on `PRIMARY` and `cancelled` events into immediate
+takeover detection on both buffers.
+
+**Cost.** Adding data-control ownership extends `internal/wayland` to receive
+incoming `SCM_RIGHTS` file descriptors and adds compositor-level acceptance
+tests. Even then, `CLIPBOARD` has anonymous readers when a clipboard manager
+runs, so `CLIPBOARD` cannot use a `send` count as a receipt.
+
+**Start at [Why `--paste-once` cannot cover either buffer](#why---paste-once-cannot-cover-either-buffer)**
+— it explains why subprocess `wl-copy` cannot close the race and why in-process
+ownership is the only receipt mechanism available.
+
+**Needs your ruling:** [OQ-PRS1](#OQ-PRS1).
+
+**Reads with:** [`output-modes.md`](./output-modes.md) (the six output modes,
+principles P3–P6, and rulings D1–D6),
+[`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md)
+(the current `wl-copy` Timed Lease driver and its defaults),
 [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon architecture).
 
 ---
 
 ## The problem
 
-`Timed Lease` (see the [dispatch reference](../reference/paste-based-output-dispatch.md#principles--invariants))
-holds both selections for a fixed window, kills the holders, and writes the
-previous selections back. Nothing in that sequence observes whether the paste was
-consumed. A reader that arrives after the window therefore receives the restored
-previous text, which is indistinguishable in the log from a paste that worked:
-the daemon records what it wrote, never what the reader read.
+In `paste-restore-previous`, `output.Paste` (`Timed Lease` in the
+[dispatch reference](../reference/paste-based-output-dispatch.md#principles--invariants))
+holds both selections for a fixed 350 ms window, kills the `wl-copy` holders,
+and writes the previous selections back. Nothing in that sequence observes
+whether the focused application consumed the paste. A reader scheduled after the
+window therefore receives the restored previous text, which is indistinguishable
+in the log from a paste that succeeded: the daemon records what it wrote, never
+what the reader read.
 
-Reproduced on real headless Sway against `441a839` (`TestScratchLateReaderGetsPreviousSelection`,
-a scratch test; the permanent form is the registration regression in
-`test/integration/paste_test.go`): with a 200 ms lease, a reader at $+50\text{ ms}$
-receives the transcript from both buffers, and the same read at $+300\text{ ms}$
-returns `prior clipboard` and `prior primary`.
+Reproduced on real headless Sway: with a 200 ms lease, a reader at
+$$+50\text{ ms}$$ receives the transcript from both buffers, while the same read
+at $$+300\text{ ms}$$ returns `prior clipboard` and `prior primary`. The host
+journal showed the same shape: every dispatch logged
+`output: paste lease completed duration_ms=350` and `output: holders reaped`
+whether or not the paste landed.
 
-The host journal shows the same driver reaching this shape: every dispatch logs
-`output: paste lease completed duration_ms=350 elapsed_ms=38x` and
-`output: holders reaped`, whether or not the paste landed, and a run of dispatches
-on 2026-10-15 between 16:10 and 16:21 logged
-`output: selection restoration skipped selection=PRIMARY snapshot_err="exit status 1"`
-— `PRIMARY` had no owner to snapshot, so it was left empty after each dispatch
-rather than restored.
+Two edges of the same guess can hand a reader the wrong text:
 
-Two edges of the same guess can hand a reader the wrong text, and they are not
-distinguishable after the fact:
-
-- **Front edge (closed).** The holders are separate processes. If the chord is
-  injected before they own the selections, the reader gets whatever owned them
-  before. This was a fixed 20 ms sleep; it is now a bounded read-back
-  ([P4](../reference/paste-based-output-dispatch.md#principles--invariants)), and a
-  registration that never completes logs
+- **Front edge (closed).** Separate `wl-copy` processes must exec, connect, and
+  call `set_selection` before they own anything. This used to be a 20 ms sleep;
+  it is now a bounded read-back (`waitForSelections` in
+  [`paste.go`](../../internal/output/paste.go), `SelectionRegistrationTimeout = 500 ms`),
+  and a slow holder logs
   `output: selection holders did not serve the transcript before the chord`.
-- **Back edge (open).** The restore can pass a reader that is scheduled more than
-  about 400 ms after the chord. Fixing this needs a receipt, which is
-  [OQ-PRS1](#OQ-PRS1).
+- **Back edge (open).** The restore can overtake a reader scheduled more than
+  350 ms after the chord. Closing this edge requires a receipt or a policy
+  change on `CLIPBOARD`, which is [OQ-PRS1](#OQ-PRS1).
 
 ## Who reads the selection
 
-Which buffer matters depends on the focused application, and mavor does not route
-by application ([deferred](./active-application-output-routing.md)). In
-practice:
+Which buffer matters depends on the focused application, and `mavor` does not
+route by application ([deferred](./active-application-output-routing.md)):
 
 | Reader | Buffer | When it reads |
 | :--- | :--- | :--- |
 | Kitty's default `shift+insert` → `paste_from_selection` (verified in kitty 0.49's `kitty.conf(5)`) | `PRIMARY` | synchronously, when it handles the injected chord |
 | A GUI application's `shift+insert` | `CLIPBOARD` | synchronously, when it handles the injected chord |
-| Pi, on `ctrl+v` or right-click, via `readClipboardText` → `wl-paste --no-newline --type text` (`dist/utils/clipboard.js`) | `CLIPBOARD` | asynchronously, after `handleClipboardPaste` has awaited the terminal-clipboard query and the file/image probes |
-| cliphist, on every new ownership | `CLIPBOARD` | within milliseconds of the write |
+| Pi, on `ctrl+v` or right-click, via `readClipboardText` → `wl-paste --no-newline --type text` | `CLIPBOARD` | asynchronously, after awaiting terminal-clipboard and file/image probes |
+| `cliphist`, on every new ownership | `CLIPBOARD` | within milliseconds of the write |
 
-The reader for mavor's own chord on the reporting machine is Kitty reading
-`PRIMARY`. Pi's clipboard read is *not* part of the injected paste — it runs on
-`ctrl+v` and right-click, not on `shift+insert` — so Pi is the window the paste
-lands in, not the reader that could race the restore.
+On the reporting machine, `mavor`'s chord is consumed by Kitty reading
+`PRIMARY`. Pi's clipboard read runs on `ctrl+v` and right-click rather than
+`shift+insert`, so Pi is the window the paste lands in, not a reader racing
+`mavor`'s restore.
 
-## Why the obvious fix is not available
+## Why `--paste-once` cannot cover either buffer
 
-`wl-copy --paste-once` is exactly the receipt this needs: the holder exits after
-its first read, so the driver can restore the moment the paste is served.
-Measured on headless Sway: a `--paste-once --primary --foreground` holder served
-the transcript once and exited; a second read returned `Nothing is copied`.
+`wl-copy --paste-once` looks like a ready-made receipt because the holder exits
+after serving one read. Measured on headless Sway, a
+`--paste-once --primary --foreground` holder served the transcript once and
+exited, and a second read returned `Nothing is copied`.
 
-It composes only with an unobserved buffer. On `CLIPBOARD`, a watch-based
-manager (`cliphist` is deployed on the reporting machine as `cliphist.service`)
-reads every new ownership immediately, so the manager's read ends the holder
-before the target pastes. Re-arming the holder does not fix that: taking the
-selection again is another ownership event, which triggers another manager read.
+It fails on **both** buffers in the current driver:
+
+- **On `CLIPBOARD`, clipboard managers consume it.** A watch-based manager such
+  as `cliphist` reads every new ownership immediately, terminating the holder
+  before the target pastes. Re-arming the holder triggers another ownership
+  event and another manager read.
+- **On `PRIMARY`, the front-edge registration handshake consumes it.**
+  `waitForSelections` in [`paste.go`](../../internal/output/paste.go) polls
+  `wl-paste -p -n` before injecting the chord to prove the holder owns
+  `PRIMARY`. With `--paste-once`, `mavor`'s own read-back *is* the single read:
+  it terminates the `PRIMARY` holder before `wtype` runs. Dropping the read-back
+  would re-open the front-edge race that P4 just closed.
 
 ## A count is not a mechanism
 
-An earlier draft of [OQ-PRS1](#OQ-PRS1)'s option A said mavor would "count the
-`send` events". That is the same class of guess as the lease it replaces: it
-presumes a known number of readers, and there is none. A target pastes once,
-`cliphist` reads once per new ownership, a manager may be absent entirely, and
-some applications read a selection more than once. A threshold wrong in either
-direction either restores while a paste is still pending or holds a selection
-nobody is reading.
+Counting `send` events on `CLIPBOARD` is the same class of guess as a fixed
+timer: it assumes a known number of readers, and there is none. A target pastes
+once, `cliphist` reads once per ownership, a manager may be absent entirely, and
+some applications read a selection more than once. Any fixed count either
+restores while a paste is still pending or stalls waiting for a reader that
+never arrives.
 
-What a `send` event supplies is not a count but a fact about one particular read:
-that it happened, and which MIME type was requested. It is a receipt only where
-the readers of that buffer are knowable. So the rule this document argues for is:
-**restore a selection only where its reader is knowable; where the reader is not
-knowable, stop replacing the selection rather than pick a number.** `PRIMARY`
-qualifies today — nothing else reads it, so the first `send` is the paste.
-`CLIPBOARD` qualifies only while nothing else watches it; with a watch-based
-manager its readers are anonymous, and the non-timer answer there is that the
-manager, not mavor, is what preserves the previous content.
+A `send` event supplies a fact about one read — that it happened, when it
+completed, and which MIME type was requested — not the identity of the
+requester. It is a receipt only where the readers of that buffer are knowable:
 
-## Options
+- **`PRIMARY` qualifies.** No watch-based clipboard manager reads `PRIMARY`, so
+  the first completed `send` is the target's paste.
+- **`CLIPBOARD` does not qualify in general.** With a watch-based manager,
+  readers are anonymous. Detecting a clipboard manager to switch behavior is
+  foreclosed by [`output-modes.md`](./output-modes.md#principles) (P3: one
+  behavior unconditionally, no environment detection).
 
-See [OQ-PRS1](#OQ-PRS1).
+Restoring on the start of the next dictation is also foreclosed by
+[`output-modes.md`](./output-modes.md#decision-ledger) (`D5`, 2026-10-16): in a
+stacked dictation the next recording can begin before the previous emission
+settles, so each emission must settle its own baseline independently.
+
+## Proposed in-process data-control shape
+
+If [OQ-PRS1](#OQ-PRS1) chooses in-process receipts (Option A or B), `output.Paste`
+replaces its foreground `wl-copy` holders during `Emit` across the built-in
+paste modes (`paste-leave-transcript`, `paste-restore-previous`, `paste-clear`)
+with an in-process `zwlr_data_control_manager_v1` source in `internal/wayland`.
+Custom `copy_command` paths are unchanged, and `wl-copy` stays in place for
+post-`Emit` persistence (restored prior text or a persisted transcript) so
+selections survive daemon exit.
+
+### Pure decision vs. effectful shell
+
+- **Pure settlement machine.** Holds per-buffer state (`unregistered`, `owned`,
+  `served`, `taken_over`, `timed_out`) and, given an event (`registered`,
+  `send_completed(buffer)`, `cancelled(buffer)`, `deadline_expired`,
+  `context_cancelled`) plus the active output mode, decides the next action for
+  each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`). No I/O
+  or Wayland calls live here.
+- **Effectful shell.** `internal/wayland` binds `zwlr_data_control_manager_v1`
+  and `zwlr_data_control_device_v1`, extends `Conn.Dispatch` in
+  [`conn.go`](../../internal/wayland/conn.go) to pass incoming `SCM_RIGHTS` file
+  descriptors to event handlers (currently closed and discarded), writes
+  transcript bytes to each `send` fd with a bounded write timeout (default
+  `250 ms`), closes the fd, and feeds events to the pure machine.
+
+### Ownership, concurrency, and failure paths
+
+- **One writer per phase.** During `Emit`, the in-process data-control source is
+  the single owner of `CLIPBOARD` and `PRIMARY`. Calling `set_selection` and
+  `set_primary_selection` followed by a `wl_display.sync` roundtrip proves
+  registration synchronously — eliminating subprocess exec latency and
+  `wl-paste` polling on the front edge.
+- **Immediate takeover detection.** When any external client copies during
+  `Emit`, the compositor emits `zwlr_data_control_source_v1.cancelled` for that
+  buffer. The settlement machine marks the buffer `taken_over` and cancels any
+  pending restore, clear, or leave write
+  ([`output-modes.md`](./output-modes.md#principles) P5/D4), closing the
+  check-then-restore race window in the current polling driver.
+- **Fallback ceiling for unread buffers.** When the focused window is a GUI app
+  that reads `CLIPBOARD`, nothing ever reads `PRIMARY`. The receipt wait is
+  bounded by a ceiling (default `350 ms`, matching current `LeaseDuration`) so
+  `Emit` never blocks indefinitely. Ceiling expiry logs `receipt_timeout`
+  distinctly from `receipt_served`.
+- **Transfer errors are not receipts.** If writing to a `send` fd fails (for
+  example `EPIPE` or write timeout), the shell closes the fd, logs the buffer
+  and MIME type, and does not emit `send_completed`.
+- **Unchanged degenerate inputs.** Empty cleaned transcripts still return early
+  before touching selections, and empty or unreadable prior snapshots keep the
+  existing behavior from
+  [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md#bounded-restoration-and-failure-reporting)
+  (zero-byte snapshot clears; unreadable snapshot skips restoration and logs).
+- **Missing protocol.** If the compositor does not advertise
+  `zwlr_data_control_manager_v1`, initialization fails loudly and `mavor doctor`
+  reports it; there is no silent fallback to an unlogged timed guess.
+- **Serialization and cancellation.** `Emit` remains serialized in spoken order
+  ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
+  destroys the active sources immediately and runs bounded cleanup
+  (`ClipboardLaunchTimeout = 3s` per buffer) for non-taken-over buffers.
+
+### Non-goals
+
+- **No per-application routing.** Selecting which buffer to write by focused
+  window stays deferred in
+  [`active-application-output-routing.md`](./active-application-output-routing.md).
+- **No clipboard-manager detection.** Behavior does not vary based on whether
+  `cliphist` or another watcher is running
+  ([`output-modes.md`](./output-modes.md#principles) P3).
+- **No `send`-count heuristics on `CLIPBOARD`.** `CLIPBOARD` reads are logged
+  for evidence, never counted to guess when a paste finished.
+- **No change to the default mode.** `paste-leave-transcript` remains the
+  unconditional default ([`output-modes.md`](./output-modes.md#decision-ledger) D2).
+
+### What done looks like
+
+- On a terminal target (such as Kitty), `PRIMARY` restores immediately once its
+  `send` write completes without waiting out the 350 ms timer, and daemon logs
+  record `receipt_served` with buffer, MIME type, and elapsed time.
+- On a GUI target where `PRIMARY` is never read, the ceiling expires cleanly and
+  daemon logs record `receipt_timeout` rather than claiming a receipt.
+- An external copy during `Emit` triggers `cancelled` and cancels pending
+  cleanup for that buffer without a polling gap.
+- Headless Sway integration tests cover immediate `PRIMARY` receipt restore,
+  unread-buffer ceiling expiry, `cancelled` takeover suppression, and
+  `CLIPBOARD` `send` MIME-type logging.
 
 ## Open Questions
 
-1. 💬 **OQ-PRS1: How should restoration learn that the paste was consumed?**
+1. 💬 **OQ-PRS1: How should `paste-restore-previous` handle restoration on `PRIMARY` and `CLIPBOARD`?**
 
-   This decides whether `paste-restore-previous` can be honored without ever
-   handing a late reader the previous selection.
+   Sam enables `paste-restore-previous` and dictates into a terminal or a busy
+   browser while `cliphist` watches `CLIPBOARD`. Today `mavor` waits 350 ms and
+   restores both buffers blindly; any reader scheduled past 350 ms pastes Sam's
+   old clipboard instead of the transcript. Because `cliphist` reads `CLIPBOARD`
+   anonymously and `wl-copy --paste-once` breaks registration on `PRIMARY`,
+   deciding how to close this race chooses both the mechanism and whether
+   `CLIPBOARD` stays restored.
 
-   - **A — Own the selection in-process and treat the read as a receipt.** mavor
-     serves `CLIPBOARD`/`PRIMARY` from its own `zwlr_data_control_manager_v1`
-     source (`internal/wayland` already speaks the wire protocol), writes the
-     transcript to each `send` fd, and restores once the read its own chord caused
-     has arrived. Deliberately **not** a count: what makes it sound is a claim
-     about readers, not a number. On `PRIMARY` nothing else reads the selection,
-     so the first `send` is the paste and no threshold is involved. On `CLIPBOARD`
-     a watch-based manager adds a second, anonymous read and `send` carries no
-     requester identity, so no count separates them; there the option reduces to
-     naming the manager's read (an unmeasured MIME-type difference) or not
-     restoring `CLIPBOARD` at all. Largest change; needs data-control code and
-     compositor-level acceptance.
-   - **B — `--paste-once` on `PRIMARY`, longer configurable floor on
-     `CLIPBOARD`.** `PRIMARY` gets an exact receipt (nothing watches it), so the
-     terminal path is correct and restores promptly; `CLIPBOARD` keeps the timed
-     hold because cliphist reads it. Small and testable, and leaves a
-     `CLIPBOARD` reader slower than the floor reading the previous text.
-   - **C — Stop restoring; the transcript becomes the clipboard.** No race and no
-     new machinery, but this is the behavior `paste-leave-transcript` already
-     offers and the default deliberately declines: it costs the user their
-     clipboard on every utterance. Narrowed to `CLIPBOARD` alone — restore
-     `PRIMARY` by receipt, leave `CLIPBOARD` to the manager that already keeps the
-     previous content — it is the resolution the section above argues for.
-   - **D — Restore on the next signal instead of a timer.** Leave the transcript
-     on both selections and write the previous contents back when the next
-     dictation starts or on an explicit request. No race, but the previous
-     selection stays replaced for the whole interval, which is most of C's cost.
+   - **A — In-process receipt on `PRIMARY`, timed lease on `CLIPBOARD`.**
+     Terminals restore `PRIMARY` immediately on receipt with zero front-edge
+     polling and exact takeover detection, and `CLIPBOARD` reads are logged;
+     slow GUI readers past 350 ms still risk reading restored `CLIPBOARD`.
+   - **B — In-process receipt on `PRIMARY`, stop restoring `CLIPBOARD`.**
+     Neither buffer can race a late reader (`CLIPBOARD` stays on the transcript,
+     relying on a clipboard manager for prior history); users without a
+     clipboard manager lose their previous `CLIPBOARD`.
+   - **C — Keep the timed lease and defer in-process data-control.**
+     No Wayland data-control code is added; default `paste-leave-transcript`
+     users are unaffected, while `paste-restore-previous` remains documented as
+     timed and imperfect.
 
-   <!-- vantage: question id=OQ-PRS1 leaning="B now, A as the end state — B makes the path mavor's own chord uses exact with no new protocol code; A is the same receipt held in-process, plus the visibility to prove CLIPBOARD's readers rather than assume them." -->
+   <!-- vantage: question id=OQ-PRS1 leaning="A (In-process receipt on PRIMARY, timed lease on CLIPBOARD) — keeps paste-restore-previous honoring both buffers for users without a clipboard manager, closes the terminal race and takeover gap cleanly, and logs CLIPBOARD sends so future changes rest on measured readers." -->
 
-   _Leaning:_ B now, A as the end state — B makes the path mavor's own chord uses
-   exact with no new protocol code; A is the same receipt held in-process, plus the
-   visibility to prove `CLIPBOARD`'s readers rather than assume them.
+   _Leaning:_ A (In-process receipt on `PRIMARY`, timed lease on `CLIPBOARD`) —
+   keeps `paste-restore-previous` honoring both buffers for users without a
+   clipboard manager, closes the terminal race and takeover gap cleanly, and
+   logs `CLIPBOARD` sends so future changes rest on measured readers.
 
    **Answer:**
    > _(empty — fill in when decided)_
