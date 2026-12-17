@@ -13,7 +13,7 @@ vantage:
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-17. Audited against `e422b22`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-17. Audited against `71d8836`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-17 against `e422b22`, in this container, with the Go toolchain
+Verified 2026-12-17 against `71d8836`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Two files in `internal/wayland` block the build
@@ -135,11 +135,11 @@ time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-17 against
-`e422b22`:
+`71d8836`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
-| `audio.Recorder` | [`internal/audio/audio.go#L26`](../../internal/audio/audio.go#L26) | a `parec` child writing 16 kHz mono s16le WAV | capture plus **a resampler mavor does not have today** — macOS will not hand you 16 kHz ([§5.7](#57-audio-capture-is-not-a-like-for-like-swap)) — and a microphone grant with two different denial behaviors ([§5.1](#51-permission-states-and-the-failure-path-for-each)) |
+| `audio.Recorder` | [`internal/audio/audio.go#L26`](../../internal/audio/audio.go#L26) (plus optional `ChunkReader` at [`#L39`](../../internal/audio/audio.go#L39) and `ExitWatcher` at [`#L47`](../../internal/audio/audio.go#L47)) | a `parec` child writing 16 kHz mono s16le WAV, streaming PCM chunks, and reporting premature exit | capture plus **a resampler mavor does not have today** — macOS will not hand you 16 kHz ([§5.7](#57-audio-capture-is-not-a-like-for-like-swap)) — implementing `ChunkReader` (for live preview and incremental final transcription) and `ExitWatcher`, plus a microphone grant with two different denial behaviors ([§5.1](#51-permission-states-and-the-failure-path-for-each)) |
 | `audio.Ducker` | [`internal/audio/ducking.go`](../../internal/audio/ducking.go) and [`internal/audio/osc.go`](../../internal/audio/osc.go) | `CommandDucker` (`pactl`/`wpctl`) plus `OSCDucker` (UDP network mixers), composed by `Duckers` | **local ducking is `NoopDucker`** (macOS exposes no supported per-app volume control; [§5.2](#52-degenerate-cases-and-what-each-one-does)), while `OSCDucker` is pure UDP and **already portable** |
 | `speech.Transcriber` | [`internal/speech/speech.go#L22`](../../internal/speech/speech.go#L22) | `whisper-cli`, supervised `whisper-server`, in-process sherpa-onnx, or `crisp-asr` | mostly portable for `whisper.cpp` and `sherpa-onnx` ([§6](#6-inference-on-apple-hardware)); `crispasr` auto-install is currently Linux-only ([`cmd/mavor/crispasr_setup.go`](../../cmd/mavor/crispasr_setup.go)) |
 | `overlay.Overlay` | [`internal/overlay/overlay.go#L49`](../../internal/overlay/overlay.go#L49) | `overlay.WL` (`wlr-layer-shell`) and `overlay.X11` (passive GNOME XWayland HUD) | a non-activating `NSPanel`, which brings a main-thread requirement the interface cannot express ([§3.2](#32-appkit-owns-the-main-thread-and-so-does-the-hotkey)) |
@@ -636,10 +636,34 @@ wrong:
 
 - **No microphone at all** (no built-in, none connected): the recorder's
   `Start` fails; identical handling to a denied grant, different message.
-- **Microphone disappears mid-recording** (Bluetooth headset drops): stop the
+- **Microphone disappears mid-recording** (Bluetooth headset drops): surface the
+  failure immediately via `ExitWatcher.UnexpectedExit()`
+  ([`internal/audio/audio.go#L47`](../../internal/audio/audio.go#L47)), stop the
   capture, transcribe what was captured if it exceeds the minimum utterance
   length, otherwise discard and return to `Idle`. Never hang waiting for a
   device.
+- **Empty or whitespace-only transcript**: `CleanText(text) == ""` is a no-op —
+  never touch `NSPasteboard` or post `CGEventPost` (matching
+  [`internal/output/paste.go#L248-L251`](../../internal/output/paste.go#L248-L251)).
+- **Stacked dictations or external copy during paste settlement**: macOS has
+  only `NSPasteboard.general` (no `PRIMARY` selection) and exposes an atomic
+  `changeCount`. In `paste-restore-previous` and `paste-clear`, wait the
+  `350 ms` settlement window after posting `Cmd-V`, then re-check `changeCount`;
+  if it advanced since mavor's write, another app or a newer dictation took over
+  the clipboard — skip restore/clear so the newer content wins (matching
+  [`output-modes.md`](output-modes.md)).
+- **Non-text or concealed pasteboard content in `paste-restore-previous`**:
+  snapshot plain-text (`NSPasteboardTypeString`) before writing; if the prior
+  pasteboard has no string representation (e.g., an image) or carries
+  `org.nspasteboard.ConcealedType` / `org.nspasteboard.TransientType`, skip
+  restoration and log at `WARN` rather than overwriting it with empty text.
+- **Linux `config.toml` copied onto macOS (existing state)**: an unset
+  `output.paste_chord` defaults to `cmd+v`, while an explicit Linux-only chord
+  such as `shift+insert` fails config validation with an actionable error naming
+  `cmd+v` (Mac keyboards lack a standard `Insert` `CGKeyCode`). An explicit
+  `paths.socket` or `XDG_RUNTIME_DIR` whose resolved socket path exceeds
+  Darwin's 103-byte `sockaddr_un.sun_path` limit (104 bytes minus NUL) fails
+  fast at validation/startup rather than with an opaque `bind` error.
 - **Intel vs Apple Silicon.** Both are buildable, and cgo cannot cross-compile,
   so both need a native build. See [OQ-MAC4](#OQ-MAC4).
 - **macOS older than the floor.** The vendored Apple Silicon dylibs declare
@@ -666,6 +690,8 @@ wrong:
 | :--- | :--- | :--- |
 | `output.mode` | `paste-leave-transcript` | same six modes as Linux ([`output-modes.md`](output-modes.md)); `copy-only` needs no `PostEvent` grant |
 | `output.paste_chord` | `cmd+v` on macOS | replaces Linux's `shift+insert` default ([`internal/config/config.go#L53`](../../internal/config/config.go#L53)) |
+| paste settlement window | `350 ms` | wait after `Cmd-V` before `paste-restore-previous` / `paste-clear` (matches Linux `LeaseDuration` at [`internal/output/paste.go#L235`](../../internal/output/paste.go#L235)), gated by `NSPasteboard.changeCount` |
+| `Emit` deadline | `3 s` paste/copy; length-proportional capped at `60 s` for `type-*` | check `ctx.Err()` before posting so a stalled pasteboard or event post cannot wedge the FSM in `Transcribing` |
 | `advanced.threads` | `sysctl hw.perflevel0.physicalcpu`, clamped to ≥ 1 | threads; **performance cores only**, not `runtime.NumCPU()` ([§6.4](#64-the-thread-default-is-wrong-on-apple-silicon-not-merely-unportable)) |
 | hotkey | unset — no hotkey is registered unless configured | the Linux default is also "no keybind until you write one" |
 | local `[ducking] enabled` | `false`, and forced `false` on macOS with a warning when set | boolean (`[ducking.osc]` remains available over UDP) |
@@ -727,7 +753,9 @@ Observable, on a Mac, by a human:
    the clipboard and in `mavor history`, and says once in the log why nothing
    was typed.
 5. `mavor doctor` on a Mac with no grants names all three, names the System
-   Settings pane for each, and exits non-zero.
+   Settings pane for each, and exits non-zero (when `output.mode = "copy-only"`
+   and Microphone is granted, a missing `PostEvent` grant is reported as
+   informational/not-required and does not fail `doctor`).
 6. Quitting and relaunching does not re-prompt. Installing an update signed
    with the same identity does not re-prompt.
 7. `mavor status` from a terminal answers, with the daemon running from the
@@ -760,6 +788,16 @@ Two consequences the implementer must not discover on their own:
   not just this one. That is a forbidden behavior in the sense of
   [§5.5](#55-forbidden): a dictation tool must not reconfigure the user's audio
   hardware.
+- **Implement `ChunkReader` and `ExitWatcher`, not only `Recorder`.** Live
+  preview (`preview.enabled`) and live-final incremental transcription
+  (`advanced.final_mode = "auto"`, the catalog default) read resampled 16 kHz
+  mono s16le PCM chunks via `audio.ChunkReader`
+  ([`internal/audio/audio.go#L39`](../../internal/audio/audio.go#L39)) while
+  capture is running, and mid-capture device loss surfaces immediately through
+  `audio.ExitWatcher`
+  ([`internal/audio/audio.go#L47`](../../internal/audio/audio.go#L47)).
+  Implementing only `Start`/`Stop`/`Level` silently breaks live preview and
+  incremental finalization.
 
 The mechanism is the implementer's, and the two shapes have different costs.
 **In-process** (a cgo binding such as `malgo`, which vendors its C and needs no
