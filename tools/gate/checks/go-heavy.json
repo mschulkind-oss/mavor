@@ -1,0 +1,17 @@
+{
+  "id": "go-heavy",
+  "label": "Go format, vet, staticcheck, and unit tests (heavy proof)",
+  "scope": "tree",
+  "tier": "heavy",
+  "budget_ms": 180000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "test/",
+    "go.mod",
+    "go.sum",
+    "Justfile",
+    "scripts/"
+  ],
+  "command": ["just", "check-ci"]
+}
