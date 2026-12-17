@@ -13,7 +13,7 @@ vantage:
 
 # How should mavor package GPU acceleration and arm64 releases?
 
-**Status:** 2026-12-17. Audited against `62c95b0`. Releases ship `linux/amd64` only with CPU-only `whisper-cpp` dependencies; `crispasr` Vulkan/CPU auto-install is already built.
+**Status:** 2026-12-17. Audited against `6ba1212`. Releases ship `linux/amd64` only with CPU-only `whisper-cpp` dependencies; `crispasr` Vulkan/CPU auto-install is already built.
 
 > **In short.** Packaging Vulkan `whisper.cpp` and publishing `linux/arm64` archives are independent distribution-scope choices: `mavor` already automates Vulkan GPU setup for `crispasr` and already vendors `arm64` `sherpa-onnx` shared objects, so both decisions turn on maintenance budget rather than technical feasibility.
 
@@ -36,11 +36,11 @@ vantage:
 **Designer recommendations** *(awaiting owner ruling on [OQ-PKG1](#OQ-PKG1) and [OQ-PKG2](#OQ-PKG2); the owner may overturn either)*:
 
 - **P1 — Keep `mavor` out of the `whisper.cpp` packaging business unless Whisper GPU demand justifies it.** Lean toward Option A on [OQ-PKG1](#OQ-PKG1): keep `mavor`'s `whisper.cpp` dependency CPU-only, remove the broken unpinned Vulkan auto-build in `cmd/mavor/doctor.go`, and direct GPU users to `crispasr` (which `mavor setup` already installs prebuilt with Vulkan) or a manual Vulkan `whisper.cpp` build.
-- **P2 — Defer `linux/arm64` until requested, then build natively.** Lean toward Option A on [OQ-PKG2](#OQ-PKG2) (defer until an `arm64` user asks), followed by Option B (native `ubuntu-24.04-arm` build feeding one publish job) rather than shipping unverified cross-compiled binaries (Option C).
+- **P2 — Defer `linux/arm64` until requested, then build natively.** Lean toward Option A on [OQ-PKG2](#OQ-PKG2) (defer until an `arm64` user asks), and use native `ubuntu-24.04-arm` builds feeding one publish job (Option B) once requested rather than unverified cross-compilation.
 
 ## What exists today
 
-Audited against `62c95b0`:
+Audited against `6ba1212`:
 
 | Surface | Current state | Source |
 | :--- | :--- | :--- |
@@ -48,7 +48,7 @@ Audited against `62c95b0`:
 | **PyPI wrapper** | Pure-Python wheel that downloads `mavor_<ver>_linux_amd64.tar.gz` on first run. Explicitly exits with a build-from-source message on `aarch64`/`arm64` instead of 404ing. | [`dist/pypi/src/mavor/cli.py`](../../dist/pypi/src/mavor/cli.py), [`.github/workflows/publish.yml`](../../.github/workflows/publish.yml) |
 | **`sherpa-onnx` shared objects** | `sherpa-onnx-go-linux/v2` vendors CPU-only `libonnxruntime.so` and `libsherpa-onnx-c-api.so` (no GPU execution providers) for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `arm-unknown-linux-gnueabihf`. Staging script hardcodes `x86_64-unknown-linux-gnu`. | [`scripts/sherpa-libs.sh`](../../scripts/sherpa-libs.sh) |
 | **CrispASR installer** | `mavor setup` and `mavor doctor --fix` download pinned `v0.8.57` archives into `$XDG_DATA_HOME/mavor/crispasr` and symlink `~/.local/bin/crispasr`: Vulkan first on `linux/amd64` with CPU fallback when `libvulkan.so.1` fails verification; `crispasr-linux-arm64.tar.gz` on `linux/arm64`. | [`cmd/mavor/crispasr_setup.go`](../../cmd/mavor/crispasr_setup.go) |
-| **`whisper.cpp` setup & doctor** | Inconsistent across distros: Arch installs CPU-only `whisper-cpp` via `pacman`; Ubuntu/Debian/Fedora install `cmake`/`git`/compiler and call `buildWhisperCpp()`, which clones unpinned `HEAD` from `ggerganov/whisper.cpp` and runs `cmake -DGGML_VULKAN=ON` without installing `glslc`, Vulkan headers, or SPIR-V headers (failing on clean machines), then `sudo cp`s to `/usr/local/bin/`. `just bench-gpu-build` pins `v1.9.2` from `ggml-org/whisper.cpp`. | [`cmd/mavor/doctor.go`](../../cmd/mavor/doctor.go#L361-L509), [`Justfile`](../../Justfile#L304-L326) |
+| **`whisper.cpp` setup & doctor** | Inconsistent across distros: Arch installs CPU-only `whisper-cpp` via `pacman`; Ubuntu/Debian/Fedora install `cmake`/`git`/compiler and call `buildWhisperCpp()`, which clones unpinned `HEAD` from `ggerganov/whisper.cpp`, runs `cmake -DGGML_VULKAN=ON` without installing `glslc`, Vulkan headers, or SPIR-V headers (failing on clean machines), copies only `whisper-cli` and `whisper-server` without `-DBUILD_SHARED_LIBS=OFF` or shared `libggml`/`libwhisper` libraries, and attempts `sudo cp` to `/usr/local/bin/`. `just bench-gpu-build` pins `v1.9.2` from `ggml-org/whisper.cpp`. | [`cmd/mavor/doctor.go`](../../cmd/mavor/doctor.go#L361-L509), [`Justfile`](../../Justfile#L304-L326) |
 | **GPU diagnostics** | Probes actual loaded backends (`whisper-cli` startup output + `ldd` fallback) and `/dev/dri/renderD*` nodes; refuses to report GPU acceleration when only CPU backends loaded. | [`cmd/mavor/gpu.go`](../../cmd/mavor/gpu.go) |
 
 ## Vulkan `whisper.cpp` vs. CPU-only packaging
@@ -84,8 +84,11 @@ Because `sherpa-onnx-go-linux/v2` already vendors `aarch64-unknown-linux-gnu` sh
   Unsupported OS/arch values fail immediately with a plain error; no component guesses or falls back to another architecture.
 - **Effectful build and staging:** `scripts/sherpa-libs.sh` accepts the target `GOARCH` (defaulting to `go env GOARCH`), verifies both `.so` files exist for that arch before copying, and `scripts/fix-rpath.sh` rewrites and verifies `RUNPATH == $ORIGIN:$ORIGIN/../lib` on every built binary.
 - **One writer for release publication:** Under [`release-process.md`](../reference/release-process.md), **one** job in `.github/workflows/release.yml` owns writing the GitHub Release, `checksums.txt`, and `Formula/mavor.rb` in `mschulkind-oss/homebrew-tap` (with `GITHUB_RUN_ATTEMPT == 1` rerun refusal).
-  - If [OQ-PKG2](#OQ-PKG2) chooses **Option B (native `ubuntu-24.04-arm` runner)**, parallel native build jobs (`ubuntu-latest` for `amd64`, `ubuntu-24.04-arm` for `arm64`) each compile, rewrite `RUNPATH`, execute `mavor version` as a native smoke test, and upload their staged directory artifact. One downstream publish job consumes both artifacts to emit a single `checksums.txt`, a single GitHub Release, and a single multi-arch `Formula/mavor.rb`.
+  - If [OQ-PKG2](#OQ-PKG2) chooses **Option B (native `ubuntu-24.04-arm` runner)**, parallel native build jobs (`ubuntu-latest` for `amd64`, `ubuntu-24.04-arm` for `arm64`) run with `contents: read` and no `HOMEBREW_TAP_TOKEN`; each compiles, rewrites `RUNPATH`, executes `mavor version` as a native smoke test, and uploads its staged directory artifact. One downstream publish job holds `contents: write` and `HOMEBREW_TAP_TOKEN`, enforces `GITHUB_RUN_ATTEMPT == 1`, and consumes both artifacts to emit a single `checksums.txt`, a single GitHub Release, and a single multi-arch `Formula/mavor.rb`.
   - `.github/workflows/publish.yml` remains the sole writer for PyPI (one pure-Python wheel).
+- **Triggers and existing state:**
+  - `mavor doctor` is strictly read-only, and `mavor daemon` / `mavor start` never download or compile runtime binaries. Only `mavor setup` and `mavor doctor --fix` install or repair runtimes.
+  - Existing user-installed `whisper-cli` / `whisper-server` binaries on `$PATH` (including `/usr/local/bin` or `~/.local/bin`) are preserved and respected unless `--force` is passed to `mavor setup`, and `mavor` never writes to `/usr/local/bin` via `sudo cp`. Existing PyPI wrapper caches continue to verify all three files (`mavor`, `libonnxruntime.so`, `libsherpa-onnx-c-api.so`) before `exec`.
 
 ## Failure modes, invariants, and non-goals
 
@@ -109,7 +112,7 @@ Because `sherpa-onnx-go-linux/v2` already vendors `aarch64-unknown-linux-gnu` sh
 
 - **Bundle `whisper-cli` inside every `mavor` release tarball.** *Rejected:* bloats every archive with C++/ggml shared libraries even for `sherpa-onnx` and `crispasr` users, and couples `mavor` releases to `whisper.cpp` ABI churn.
 - **Build custom GPU-enabled ONNX Runtime `.so`s for `sherpa-onnx`.** *Rejected:* far heavier maintenance burden than Vulkan `whisper.cpp`, and `crispasr` already covers GPU inference.
-- **Cross-compile `linux/arm64` under QEMU user-mode smoke tests.** *Rejected:* adds emulator fragility when GitHub provides native `ubuntu-24.04-arm` runners.
+- **Cross-compile `linux/arm64` with `aarch64-linux-gnu-gcc` on `ubuntu-latest` (with or without QEMU user-mode smoke tests).** *Rejected:* without execution on real arm64 hardware it ships an unverified binary, and QEMU user-mode adds emulator fragility when GitHub provides native `ubuntu-24.04-arm` runners.
 
 ## Risks
 
@@ -125,7 +128,7 @@ Because `sherpa-onnx-go-linux/v2` already vendors `aarch64-unknown-linux-gnu` sh
 - **After [OQ-PKG1](#OQ-PKG1) is ruled:** `mavor setup` and `mavor doctor --fix` behave consistently across Arch, Ubuntu/Debian, and Fedora with no unpinned clone or broken `-DGGML_VULKAN=ON` failure; `mavor doctor` truthfully reports loaded backends and actionable next steps.
 - **After [OQ-PKG2](#OQ-PKG2) is ruled:**
   - If **A:** `.goreleaser.yaml`, `dist/pypi/src/mavor/cli.py`, and release docs state the `linux/amd64`-only policy as a settled decision rather than an open question.
-  - If **B** (or **C**): a tagged release publishes both `mavor_<ver>_linux_amd64.tar.gz` and `mavor_<ver>_linux_arm64.tar.gz` under one `checksums.txt`, one multi-arch `Formula/mavor.rb`, and a PyPI wrapper that resolves `aarch64`/`arm64` cleanly.
+  - If **B:** a tagged release publishes both `mavor_<ver>_linux_amd64.tar.gz` and `mavor_<ver>_linux_arm64.tar.gz` under one `checksums.txt`, one multi-arch `Formula/mavor.rb`, and a PyPI wrapper that resolves `aarch64`/`arm64` cleanly.
 
 ---
 
@@ -145,17 +148,16 @@ Because `sherpa-onnx-go-linux/v2` already vendors `aarch64-unknown-linux-gnu` sh
    **Answer:**
    > _(empty — fill in when decided)_
 
-2. 💬 **OQ-PKG2: Should releases add `linux/arm64`, and via native runner or cross-compile?**
+2. 💬 **OQ-PKG2: Should releases add `linux/arm64` artifacts now or defer until requested?**
 
-   An `arm64` Linux user wants to install `mavor` via Homebrew, PyPI, or a release tarball. Today `.goreleaser.yaml` publishes `linux/amd64` only because cgo cross-compilation from `amd64` fails without a cross toolchain, though `sherpa-onnx-go-linux` already vendors `aarch64` shared objects.
+   An `arm64` Linux user wants to install `mavor` via Homebrew, PyPI, or a release tarball. Today `.goreleaser.yaml` publishes `linux/amd64` only because cgo cross-compilation from `amd64` fails without a cross toolchain, though `sherpa-onnx-go-linux` already vendors `aarch64` shared objects. Unverified cross-compilation is already excluded, leaving the release-scope choice.
 
    - **A — Keep `linux/amd64` only until requested.** Zero extra CI or release-assembly maintenance; `arm64` users build from source.
-   - **B — Add a native `ubuntu-24.04-arm` build job feeding one publish job.** Produces a smoke-tested `arm64` tarball and multi-arch Homebrew formula.
-   - **C — Cross-compile with `aarch64-linux-gnu-gcc` on `ubuntu-latest`.** Keeps one runner, but ships an `arm64` binary unexecuted on the build host.
+   - **B — Add a native `ubuntu-24.04-arm` build job feeding one publish job.** Produces a smoke-tested `arm64` tarball, multi-arch Homebrew formula, and `arm64` PyPI resolution.
 
-   <!-- vantage: question id=OQ-PKG2 leaning="A (Keep linux/amd64 only until requested), then B (native ubuntu-24.04-arm runner) — avoids shipping untested cross-compiled binaries." -->
+   <!-- vantage: question id=OQ-PKG2 leaning="A (Keep linux/amd64 only until requested) — avoids maintaining a second release runner and multi-arch publish job until an arm64 user asks; use native ubuntu-24.04-arm when added." -->
 
-   _Leaning:_ A (Keep `linux/amd64` only until requested), then B (native `ubuntu-24.04-arm` runner) — avoids shipping untested cross-compiled binaries.
+   _Leaning:_ A (Keep `linux/amd64` only until requested) — avoids maintaining a second release runner and multi-arch publish job until an `arm64` user asks; use native `ubuntu-24.04-arm` when added.
 
    **Answer:**
    > _(empty — fill in when decided)_
