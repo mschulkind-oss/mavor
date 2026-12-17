@@ -13,7 +13,7 @@ vantage:
 
 # GNOME presentation is solved; synthetic injection and push-to-talk are the real port
 
-**Status:** 2026-12-17. Audited against `77d56ec`. Passive XWayland HUD presentation and explicit X11 copy-only output are built; synthetic text injection and push-to-talk hotkeys remain unbuilt proposals. External GNOME/KDE claims retain their 2026-09-06 check dates.
+**Status:** 2026-12-17. Audited against `eb2a1ec`. Passive XWayland HUD presentation and explicit X11 copy-only output are built; synthetic text injection and push-to-talk hotkeys remain unbuilt proposals. External GNOME/KDE claims retain their 2026-09-06 check dates.
 
 > **In short.** GNOME already has mavor's live HUD and focus-safe manual paste; the remaining port is **synthetic text injection** (which KDE also needs) and **push-to-talk key release**, and every prompt-free injection path on GNOME carries a structural cost.
 
@@ -52,7 +52,7 @@ One capability genuinely **improves** on GNOME: **push-to-talk.** `org.freedeskt
 
 ## 2. Testing the claim in `AGENTS.md`
 
-[`AGENTS.md`](../../AGENTS.md) states that `audio.Recorder`, `speech.Transcriber`, `overlay.Overlay`, and `output.Dispatcher` are four independent interfaces, only the last two desktop-specific, and that porting is a matter of implementing those rather than restructuring.
+[`AGENTS.md`](../../AGENTS.md) states that presentation and output remain decoupled: `audio.Recorder`, `speech.Transcriber`, `overlay.Overlay`, and `output.Dispatcher` are four independent interfaces, and only the last two are desktop-specific.
 
 **Verdict: true for presentation and output; incomplete for hotkeys and capability diagnostics.**
 
@@ -85,7 +85,7 @@ The overlay seam proved itself: [`internal/overlay/paint.go`](../../internal/ove
 
 ### 2.4 The compositor matrix
 
-External protocol support checked 2026-09-06; mavor behavior verified at `77d56ec`.
+External protocol support checked 2026-09-06; mavor behavior verified at `eb2a1ec`.
 
 | Compositor | `wlr-layer-shell` | `virtual-keyboard-v1` | mavor today |
 | :--- | :--- | :--- | :--- |
@@ -148,11 +148,12 @@ If a Shell extension were built anyway ([OQ-GN5](#OQ-GN5)), Mutter's `META_KEY_B
 
 Presentation and output remain independent seams. A single "GNOME backend" cannot represent KDE (which uses layer-shell for the HUD and a non-wlroots dispatcher for typing).
 
-**Capability probe** *(coined here)* — a startup Wayland registry roundtrip recording which compositor globals are advertised (`zwlr_layer_shell_v1`, `zwp_virtual_keyboard_manager_v1`), as opposed to `$XDG_CURRENT_DESKTOP` sniffing or `$PATH` binary checks. [`wayland.Connect`](../../internal/wayland/protocol.go#L71) already performs the registry roundtrip.
+**Capability probe** *(coined here)* — a startup Wayland registry roundtrip recording which compositor globals are advertised (`zwlr_layer_shell_v1`, `zwp_virtual_keyboard_manager_v1`, and `zwlr_data_control_manager_v1`), as opposed to `$XDG_CURRENT_DESKTOP` sniffing or `$PATH` binary checks. [`wayland.Connect`](../../internal/wayland/protocol.go#L71) already performs the registry roundtrip.
 
 - **Pure decision layer (`ResolveInjectionBackend`):** takes `(caps WaylandCaps, outCfg config.Output, advCfg config.Advanced)` and returns an explicit `InjectionPlan` or a validation error. No I/O, no D-Bus, no Wayland calls.
   - When `outCfg.CopyOnly()` is true, returns the explicit clipboard backend (`wayland` or `x11`) directly without requiring any keyboard protocol.
   - When `outCfg` is a paste or typing mode (`paste-leave-transcript`, `paste-restore-previous`, `paste-clear`, `type-only`, `type-leave-transcript`), resolves `advanced.injection_driver` (`"auto"` default, `"native"`, `"wtype"`, `"portal"`, `"uinput"`).
+  - **Clipboard pairing for paste modes on GNOME:** `type-only` needs only the injection driver, whereas `paste-*` and `type-leave-transcript` also write `CLIPBOARD`. Because Mutter does not advertise `zwlr_data_control_manager_v1` (causing `wl-copy` to fail or hang without focus) and `Output.ValidateMode` ([`internal/config/config.go#L225-L242`](../../internal/config/config.go#L225-L242)) currently restricts `clipboard_backend = "x11"` to `copy-only`, supporting `paste-*` or `type-leave-transcript` on GNOME requires either relaxing `clipboard_backend = "x11"` to pair with the injection driver or failing startup when a paste mode is requested without `zwlr_data_control_manager_v1` and without an explicit X11 clipboard backend.
   - Under `"auto"`, selects in-process `zwp_virtual_keyboard_v1` (or `wtype`) if `zwp_virtual_keyboard_manager_v1` is advertised; otherwise selects `"portal"` if available. Never auto-selects `"uinput"` and **never silently falls back to `copy-only`** (settled in [OQ-GN4](#11-decision-ledger)).
   - Under a named driver (`"native"`, `"wtype"`, `"portal"`, `"uinput"`), requests that driver strictly; if unavailable, daemon startup fails with an actionable error naming the driver and pointing GNOME users to explicit `[output] mode = "copy-only", clipboard_backend = "x11"` if they prefer manual paste.
 - **Effectful shell (`cmd/mavor/main.go` `selectOutput`, `internal/output`):** runs the startup probe once before serving the IPC socket, constructs the single dispatcher, and registers its `Close()` hook.
@@ -212,6 +213,7 @@ If [OQ-GN5](#OQ-GN5) is ruled yes, GNOME's review rules invert ownership: the ex
 ### 5.2 Degenerate cases
 
 - **No portal available (`org.freedesktop.portal.RemoteDesktop` or `ConnectToEIS` absent):** fail startup with a clear error naming the missing portal and suggesting explicit `[output] mode = "copy-only", clipboard_backend = "x11"` on GNOME. Never silently downgrade to clipboard-only.
+- **Paste mode without `zwlr_data_control_manager_v1` (and `clipboard_backend != "x11"`):** fail startup naming the missing Wayland data-control protocol and pointing the user to `type-only` or explicit `clipboard_backend = "x11"`, rather than invoking `wl-copy` to hang until the 3-second emit deadline.
 - **Portal permission denied:** do **not** retry automatically. Record the denial, surface it on the HUD and in `mavor status`, and wait for an explicit user action (`mavor doctor --fix` or daemon restart).
 - **Portal session revoked mid-session (screen lock burns token):** the first failing `Emit` preserves the transcript in `mavor history`, shows the HUD error state, and marks the session revoked in `mavor status`. Never pop a consent dialog mid-dictation (steals focus).
 - **X11 session (`$WAYLAND_DISPLAY` unset):** GNOME 50 removed the X11 session ([release notes](https://release.gnome.org/50/)). Refuse startup with a message stating X11 sessions are unsupported rather than only `"no Wayland session detected"`.
