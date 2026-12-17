@@ -347,7 +347,7 @@ func TestResidencyVerdict(t *testing.T) {
 			name:      "a resident model reports its own footprint",
 			residency: "vram",
 			mem:       ipc.Response{ResidencyVRAM: 3542 << 20, ResidencyGTT: 2 << 20},
-			wantMsg:   []string{"VRAM", "3.46 GB in device memory", "2.0 MB in system RAM"},
+			wantMsg:   []string{"VRAM", "3.46 GiB in device memory", "2.0 MiB in system RAM"},
 			notWant:   []string{"evicted"},
 		},
 		{
@@ -361,7 +361,7 @@ func TestResidencyVerdict(t *testing.T) {
 			name:      "an evicted model reports what moved and what was pushed out",
 			residency: "gtt",
 			mem:       ipc.Response{ResidencyVRAM: 300 << 20, ResidencyGTT: 3300 << 20, ResidencyEvicted: 3100 << 20},
-			wantMsg:   []string{"300.0 MB in device memory", "3.22 GB in system RAM", "3.03 GB of it evicted"},
+			wantMsg:   []string{"300.0 MiB in device memory", "3.22 GiB in system RAM", "3.03 GiB of it evicted"},
 		},
 		{
 			name:      "a model with no GPU footprint has nothing to report",

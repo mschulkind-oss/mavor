@@ -18,7 +18,7 @@ func TestProgressLineReportsShareSizeRateAndETA(t *testing.T) {
 	const total = 429 * 1024 * 1024
 	line := atProgress(total, total/4, 10*time.Second).line("downloading")
 
-	for _, want := range []string{"25.0%", "429.0 MB", "/s", "left"} {
+	for _, want := range []string{"25.0%", "429.0 MiB", "/s", "left"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line %q is missing %q", line, want)
 		}
@@ -34,7 +34,7 @@ func TestProgressLineWithoutAContentLength(t *testing.T) {
 	if strings.Contains(line, "%") || strings.Contains(line, "left") {
 		t.Errorf("line %q claims a share or an estimate with no total to base it on", line)
 	}
-	if !strings.Contains(line, "5.0 MB") {
+	if !strings.Contains(line, "5.0 MiB") {
 		t.Errorf("line %q does not say how much has arrived", line)
 	}
 }

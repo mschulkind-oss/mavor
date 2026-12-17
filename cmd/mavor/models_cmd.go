@@ -841,11 +841,21 @@ func unknownInstalled(installed map[string]installedModel) []string {
 }
 
 func formatFileSize(bytes int64) string {
-	mb := float64(bytes) / (1024 * 1024)
-	if mb >= 1024 {
-		return fmt.Sprintf("%.2f GB", mb/1024)
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case bytes >= gib:
+		return fmt.Sprintf("%.2f GiB", float64(bytes)/gib)
+	case bytes >= mib:
+		return fmt.Sprintf("%.1f MiB", float64(bytes)/mib)
+	case bytes >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(bytes)/kib)
+	default:
+		return fmt.Sprintf("%d B", bytes)
 	}
-	return fmt.Sprintf("%.1f MB", mb)
 }
 
 func dirSize(path string) int64 {

@@ -225,11 +225,25 @@ func TestEveryCatalogNameBeginsWithItsFamily(t *testing.T) {
 }
 
 func TestFormatFileSize(t *testing.T) {
-	if got := formatFileSize(500 * 1024 * 1024); got != "500.0 MB" {
-		t.Errorf("formatFileSize(500MB) = %q, want 500.0 MB", got)
+	tests := []struct {
+		bytes int64
+		want  string
+	}{
+		{0, "0 B"},
+		{512, "512 B"},
+		{1023, "1023 B"},
+		{1024, "1.0 KiB"},
+		{1536, "1.5 KiB"},
+		{512 * 1024, "512.0 KiB"},
+		{1024 * 1024, "1.0 MiB"},
+		{500 * 1024 * 1024, "500.0 MiB"},
+		{1024 * 1024 * 1024, "1.00 GiB"},
+		{1536 * 1024 * 1024, "1.50 GiB"},
 	}
-	if got := formatFileSize(1536 * 1024 * 1024); got != "1.50 GB" {
-		t.Errorf("formatFileSize(1.5GB) = %q, want 1.50 GB", got)
+	for _, tt := range tests {
+		if got := formatFileSize(tt.bytes); got != tt.want {
+			t.Errorf("formatFileSize(%d) = %q, want %q", tt.bytes, got, tt.want)
+		}
 	}
 }
 
