@@ -4,6 +4,7 @@
   "scope": "tree",
   "tier": "heavy",
   "budget_ms": 180000,
+  "timeout_ms": 180000,
   "reads": [
     "cmd/",
     "internal/",
