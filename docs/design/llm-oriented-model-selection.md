@@ -3,10 +3,10 @@ title: "LLM-Oriented Speech Models & Real-World Stress Benchmarking"
 author: "Matthew Schulkind"
 date: 2026-09-18
 status: in-review
+stage: DESIGN
+next: "Rule OQ-MOD3 — default model selection"
 tags: [design, llm, models, sherpa, whisper, nemotron, parakeet, benchmarks]
 summary: "Design specification covering speech model trade-offs when dictating exclusively to LLM coding agents, and evaluation of a new 68-second real-world acoustic stress fixture across Whisper and Sherpa backends."
-vantage:
-  status-chip: true
 ---
 
 # LLM-Oriented Speech Models & Real-World Stress Benchmarking
@@ -134,30 +134,29 @@ The benchmark numbers refute the idea that only one model is usable. Several mod
 
 ### Open Questions
 
-1. 💬 **OQ-MOD1: Integration of 68s fixture into `test/fixtures/`.** Should `scratch/benchmark.wav` be promoted to `test/fixtures/llm_prompt_68s.wav` alongside a reference ground-truth text file for automated CI regression testing?
+1. 💬 **OQ-MOD3: Which model should be the out-of-the-box default in `config.toml`?**
 
-   <!-- vantage: oq id=OQ-MOD1 leaning="Yes — promote the recording as the standard long-form stress fixture for mavor-bench." -->
+   A new user installs `mavor`, runs `mavor setup`, and dictates a 60-second prompt with
+   natural pauses and self-corrections to an AI coding agent. Today `config.toml`
+   defaults to `whisper-base.en`, which is fast and tiny (374 MB RAM) on short clips
+   but drops phrases or loops across 30-second window boundaries during hesitations.
+   Switching the default trades startup RAM and CPU latency against zero-drop accuracy.
 
-   _Leaning:_ Yes — promote the recording as the standard long-form stress fixture for `mavor-bench`.
+   - **A — Retain `whisper-base.en`.** New installs download a small model and get
+     sub-4s CPU latency (<1s on GPU) in 374 MB RAM, while long hesitant prompts risk
+     window-boundary drops unless the user switches models.
+   - **B — Switch default to `parakeet-tdt-0.6b-v2`.** New installs get continuous
+     TDT decoding with zero 30s-window drops and 3.6% CER, at the cost of ~1.94 GB
+     RAM and ~10s CPU latency on a 68s clip.
 
-   **Answer:**
-   > Settled. `test/fixtures/llm_prompt_68s.wav` and `test/fixtures/llm_prompt_68s.wav.txt` were promoted in `6840627` and benchmarked across all 31 catalog models in `docs/reports/model-benchmarks-llm-prompt-68s.md`.
+   <!-- vantage: question id=OQ-MOD3 leaning="A for low-spec CPU defaults, B if 2 GB RAM and 10s CPU latency on 68s clips are acceptable — decide whether whisper-base.en or parakeet-tdt-0.6b-v2 is the default." -->
 
-2. 💬 **OQ-MOD2: Resampling support in `mavor`.** `scratch/benchmark.wav` was recorded at 44.1 kHz, which required sherpa-onnx's internal resampler to downsample to 16 kHz. Should `mavor`'s PipeWire recorder strictly enforce 16 kHz or retain internal resampling for arbitrary audio files?
+   _Leaning:_ A for low-spec CPU defaults, B if 2 GB RAM and 10s CPU latency on 68s clips are acceptable — decide whether `whisper-base.en` or `parakeet-tdt-0.6b-v2` is the default.
 
-   <!-- vantage: oq id=OQ-MOD2 leaning="Keep internal resampling — audio files injected for testing may not always match parec's 16 kHz capture rate." -->
+### Decision Ledger
 
-   _Leaning:_ Keep internal resampling — audio files injected for testing may not always match `parec`'s 16 kHz capture rate.
-
-   **Answer:**
-   > Settled. `speech.ReadWAVAudio` maintains linear downsampling for arbitrary sample rates, and `parec` capture defaults to 16 kHz mono.
-
-3. 💬 **OQ-MOD3: Default Model Selection.** Which model should `mavor` configure as its default out-of-the-box `model` in `config.toml`?
-
-   <!-- vantage: oq id=OQ-MOD3 leaning="Either retain whisper-base.en for instant speed (<4s on CPU, <1s on GPU) and low RAM (374MB), or adopt parakeet-tdt-0.6b-v2 for zero-drop robustness on long prompts at the cost of 10s CPU latency and 1.9GB RAM." -->
-
-   _Leaning:_ Either retain `whisper-base.en` for instant speed (<4s on CPU, <1s on GPU) and low RAM (374MB), or adopt `parakeet-tdt-0.6b-v2` for zero-drop robustness on long prompts at the cost of 10s CPU latency and 1.9GB RAM.
-
-   **Answer:**
-   > _(pending decision between whisper-base.en vs. parakeet-tdt-0.6b-v2)_
+| ID | Decision | Settled | Where |
+| :--- | :--- | :--- | :--- |
+| OQ-MOD1 | Promote `test/fixtures/llm_prompt_68s.wav` and `.txt` as the standard long-form stress fixture (`6840627`). | 2026-09-18 | [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) |
+| OQ-MOD2 | Retain linear downsampling in `speech.ReadWAVAudio` while `parec` capture stays 16 kHz mono. | 2026-09-18 | `internal/speech` |
 
