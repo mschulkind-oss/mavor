@@ -1,0 +1,17 @@
+{
+  "id": "go-check",
+  "label": "Go format, vet, staticcheck, and unit tests",
+  "scope": "tree",
+  "tier": "fast",
+  "budget_ms": 180000,
+  "reads": [
+    "cmd/",
+    "internal/",
+    "test/",
+    "go.mod",
+    "go.sum",
+    "Justfile",
+    "scripts/"
+  ],
+  "command": ["just", "check-ci"]
+}

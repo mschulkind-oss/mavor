@@ -1,0 +1,23 @@
+[trunk]
+branch = "main"
+
+[charter]
+name = "git-lean"
+
+[workflows.default]
+build = "work-then-judge@v1"
+docs = "work-then-judge@v1"
+tricky = "work-then-judge@v1"
+plan = "work-then-judge@v1"
+design = "work-then-judge@v1"
+
+[gate]
+checks_dir = "tools/gate/checks"
+
+[sync]
+roadmaps = ["docs/roadmap.md"]
+
+[push]
+what = "none"
+remote = "origin"
+ref = "main"

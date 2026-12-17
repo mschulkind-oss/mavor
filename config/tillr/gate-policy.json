@@ -1,0 +1,9 @@
+{
+  "landing_strategy": "after-merge",
+  "auto_revert": true,
+  "lane_base": "tip",
+  "heavy_cadence": {
+    "interval_minutes": 120,
+    "commit_threshold": 30
+  }
+}

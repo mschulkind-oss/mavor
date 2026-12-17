@@ -19,4 +19,5 @@ scratch/
 node_modules/
 .venv/
 .claude/
+.tillr/
 *.bundle
