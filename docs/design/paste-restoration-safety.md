@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-17, verified against `273ebc9`. MEASURED: the late-reader
+**Status:** 2026-12-17, verified against `3a2b351`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -155,17 +155,22 @@ selections survive daemon exit.
 ### Pure decision vs. effectful shell
 
 - **Pure settlement machine.** Holds per-buffer state (`unregistered`, `owned`,
-  `served`, `taken_over`, `timed_out`) and, given an event (`registered`,
+  `served`, `taken_over`, `timed_out`, `cleaning_up`) independently for
+  `PRIMARY` and `CLIPBOARD`. Given an event (`registered`,
   `send_completed(buffer)`, `cancelled(buffer)`, `deadline_expired`,
-  `context_cancelled`) plus the active output mode, decides the next action for
-  each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`). No I/O
-  or Wayland calls live here.
+  `context_cancelled`) plus the active output mode, it decides the next action
+  for each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`).
+  No I/O or Wayland calls live here.
 - **Effectful shell.** `internal/wayland` binds `zwlr_data_control_manager_v1`
-  and `zwlr_data_control_device_v1`, extends `Conn.Dispatch` in
+  and `zwlr_data_control_device_v1` (reusing the existing `wl_seat` binding),
+  advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
+  `UTF8_STRING`, `STRING`, `TEXT`), extends `Conn.Dispatch` in
   [`conn.go`](../../internal/wayland/conn.go) to pass incoming `SCM_RIGHTS` file
   descriptors to event handlers (currently closed and discarded), writes
-  transcript bytes to each `send` fd with a bounded write timeout (default
-  `250 ms`), closes the fd, and feeds events to the pure machine.
+  transcript bytes to each offered-MIME `send` fd with a bounded write timeout
+  (default `250 ms`), closes the fd, and feeds events to the pure machine. A
+  `send` for an unoffered MIME type closes the fd without writing and does not
+  emit `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
@@ -174,17 +179,35 @@ selections survive daemon exit.
   `set_primary_selection` followed by a `wl_display.sync` roundtrip proves
   registration synchronously — eliminating subprocess exec latency and
   `wl-paste` polling on the front edge.
-- **Immediate takeover detection.** When any external client copies during
-  `Emit`, the compositor emits `zwlr_data_control_source_v1.cancelled` for that
-  buffer. The settlement machine marks the buffer `taken_over` and cancels any
-  pending restore, clear, or leave write
-  ([`output-modes.md`](./output-modes.md#principles) P5/D4), closing the
-  check-then-restore race window in the current polling driver.
-- **Fallback ceiling for unread buffers.** When the focused window is a GUI app
-  that reads `CLIPBOARD`, nothing ever reads `PRIMARY`. The receipt wait is
-  bounded by a ceiling (default `350 ms`, matching current `LeaseDuration`) so
-  `Emit` never blocks indefinitely. Ceiling expiry logs `receipt_timeout`
-  distinctly from `receipt_served`.
+- **Per-buffer settlement by mode.** Each buffer settles independently under the
+  same receipt ceiling (default `350 ms`, matching current `LeaseDuration`):
+
+  | Mode | `PRIMARY` settles on | `CLIPBOARD` settles on |
+  | :--- | :--- | :--- |
+  | `paste-restore-previous` (Option A) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | `350 ms` lease or `cancelled` (restores on lease expiry; `Emit` waits for both) |
+  | `paste-restore-previous` (Option B) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
+  | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
+  | `paste-clear` | First `send_completed`, `cancelled`, or `350 ms` ceiling | `350 ms` ceiling or `cancelled` so GUI readers keep the full window; destroying the source is the clear |
+
+- **Immediate takeover detection and clean handoff.** When any external client
+  copies during `Emit`, the compositor emits
+  `zwlr_data_control_source_v1.cancelled` for that buffer. The settlement
+  machine marks the buffer `taken_over` and cancels any pending restore, clear,
+  or leave write ([`output-modes.md`](./output-modes.md#principles) P5;
+  [`output-modes.md`](./output-modes.md#decision-ledger) D4), closing the
+  check-then-restore race window in the current polling driver. Before `mavor`
+  runs its own `wl-copy` handoff (restore or `leave`), the shell drains any
+  in-flight `send` writes (bounded by the `250 ms` per-fd write timeout),
+  transitions the buffer to `cleaning_up`, and destroys the in-process source
+  first so `mavor`'s own replacement never registers as external takeover. Because
+  `send_completed` proves the in-process write finished, `RestoreDelay` is not
+  needed after a `PRIMARY` receipt.
+- **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
+  on `PRIMARY` transitions it to `served` and starts cleanup; any additional
+  `send` arriving before source destruction is served or closed cleanly without
+  double-restoring. When the focused window is a GUI app that reads `CLIPBOARD`,
+  nothing ever reads `PRIMARY`, so the `350 ms` ceiling expires cleanly and logs
+  `receipt_timeout` distinctly from `receipt_served`.
 - **Transfer errors are not receipts.** If writing to a `send` fd fails (for
   example `EPIPE` or write timeout), the shell closes the fd, logs the buffer
   and MIME type, and does not emit `send_completed`.
@@ -222,10 +245,11 @@ selections survive daemon exit.
 - On a GUI target where `PRIMARY` is never read, the ceiling expires cleanly and
   daemon logs record `receipt_timeout` rather than claiming a receipt.
 - An external copy during `Emit` triggers `cancelled` and cancels pending
-  cleanup for that buffer without a polling gap.
+  cleanup for that buffer without a polling gap, while `mavor`'s own `wl-copy`
+  handoff (restore or `leave`) is never misclassified as external takeover.
 - Headless Sway integration tests cover immediate `PRIMARY` receipt restore,
-  unread-buffer ceiling expiry, `cancelled` takeover suppression, and
-  `CLIPBOARD` `send` MIME-type logging.
+  unread-buffer ceiling expiry, `cancelled` takeover suppression, clean
+  `wl-copy` handoff, and `CLIPBOARD` `send` MIME-type logging.
 
 ## Open Questions
 
