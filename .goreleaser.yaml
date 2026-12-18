@@ -45,7 +45,7 @@ builds:
     # exist — nothing else here is Linux-specific.
     goos:
       - linux
-    # linux/amd64 only (settled in docs/design/packaging-and-distribution.md, OQ-PKG2):
+    # linux/amd64 only (settled in docs/reference/packaging-and-distribution.md, OQ-PKG2):
     #
     # cgo cannot cross-compile to arm64 from the amd64 runner: `go build` with
     # GOARCH=arm64 fails in runtime/cgo with `gcc_arm64.S:30: Error: no such

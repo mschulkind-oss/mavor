@@ -39,7 +39,9 @@ There is one build of `mavor` and it links the in-process `sherpa-onnx`
 recognizers through cgo. There is no pure-Go variant and no `sherpa` build tag:
 both were deleted because thirteen catalog models require ONNX Runtime. A C
 toolchain is required, `CGO_ENABLED=0` does not work, and cross-compiling needs a
-cross toolchain (releases are `linux/amd64` only; see [`.goreleaser.yaml`](../../.goreleaser.yaml)).
+cross toolchain (releases are `linux/amd64` only; see
+[`packaging-and-distribution.md`](./packaging-and-distribution.md) and
+[`.goreleaser.yaml`](../../.goreleaser.yaml)).
 
 **The distribution unit is a directory, not a file.** `bin/mavor` is dynamically
 linked against `libsherpa-onnx-c-api.so` and `libonnxruntime.so`, which are

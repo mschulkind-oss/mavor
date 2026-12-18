@@ -48,6 +48,10 @@ believe.
   as-built reference for `mavor transcribe`, pure word-timestamp aggregation
   and chunk stitching, `speech.WordTranscriber` adapters, scratch isolation,
   and exit-code semantics.
+- [**Packaging and distribution**](reference/packaging-and-distribution.md) —
+  as-built reference for pinned Vulkan `whisper.cpp` builds, CrispASR runtime
+  installation, `speech.ResolveWhisperBinary`, GPU backend diagnostics, and
+  `linux/amd64` release packaging across tarballs, Homebrew, and PyPI.
 
 ## Reports
 

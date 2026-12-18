@@ -45,7 +45,7 @@ def _target() -> tuple[str, str]:
             "the overlay is built on Linux shared memory. Linux only, for now."
         )
 
-    # linux/amd64 only (settled in docs/design/packaging-and-distribution.md,
+    # linux/amd64 only (settled in docs/reference/packaging-and-distribution.md,
     # OQ-PKG2): mavor links sherpa-onnx through cgo, and linux/arm64 release
     # artifacts are deferred until requested by an arm64 user.
     arch = {"x86_64": "amd64", "amd64": "amd64"}.get(machine)

@@ -1,3 +1,4 @@
+// Architecture and invariants: docs/reference/packaging-and-distribution.md
 package main
 
 import (
