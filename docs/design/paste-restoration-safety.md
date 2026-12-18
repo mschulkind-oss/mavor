@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `6cca989`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `3895944`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -161,16 +161,24 @@ selections survive daemon exit.
   `cleanup_completed(buffer)`, `deadline_expired`, `device_failed`,
   `context_cancelled`) plus the active output mode and prior-snapshot status, it
   decides the next action for each buffer (`wait`, `restore`, `clear`, `leave`,
-  `skip_restore`, or `cancel_cleanup`). `send_completed` and `deadline_expired`
-  act only on `owned` (and `send_completed` on `PRIMARY` only after
-  `chord_started`), transitioning immediately through `served` or `timed_out`
-  into `cleaning_up` with the mode's cleanup action. `taken_over`,
-  `cleaning_up`, and `settled` ignore `send_completed`, `deadline_expired`, and
-  `cancelled` — only `cleanup_completed(buffer)` advances `taken_over` or
-  `cleaning_up` to the absorbing `settled` state, so an in-flight writer
-  finishing during takeover drain cannot trigger a restore over the user's newer
-  copy, and no later event can re-trigger cleanup or `cancel_cleanup`. No I/O or
-  Wayland calls live here.
+  `skip_restore`, or `cancel_cleanup`). `registered` advances only
+  `unregistered` buffers to `owned` (never overwriting `taken_over` or
+  `settled`). `send_completed` and `deadline_expired` act only on `owned` (and
+  `send_completed` on `PRIMARY` only after `chord_started`), transitioning
+  immediately through `served` or `timed_out` into `cleaning_up` with the
+  mode's cleanup action. In `paste-leave-transcript` and Option B, `CLIPBOARD`
+  (while `owned`) transitions to `cleaning_up` (`leave`) as soon as both
+  `chord_started` has occurred and `PRIMARY` has left `unregistered`/`owned`
+  (checked on `chord_started` as well as when `PRIMARY` enters `cleaning_up`,
+  `taken_over`, or `settled`). `chord_completed(err)` (when `err != nil`),
+  `device_failed`, and `context_cancelled` transition still-active
+  (`unregistered`/`owned`) buffers whose selection was set directly into
+  `cleaning_up`. `taken_over`, `cleaning_up`, and `settled` ignore
+  `send_completed`, `deadline_expired`, and `cancelled` — only
+  `cleanup_completed(buffer)` advances `taken_over` or `cleaning_up` to the
+  absorbing `settled` state, so an in-flight writer finishing during takeover
+  drain cannot trigger a restore over the user's newer copy, and no later event
+  can re-trigger cleanup or `cancel_cleanup`. No I/O or Wayland calls live here.
 - **Per-`Emit` Wayland connection.** For the built-in Wayland paste path (not
   custom `copy_command`), `output.Paste` probes `wl_seat` and
   `zwlr_data_control_manager_v1` v2+ once at startup and in `mavor doctor`
@@ -230,14 +238,14 @@ selections survive daemon exit.
     treats `send_completed` as a paste receipt only after `chord_started` so an
     unexpected pre-chord `PRIMARY` read never restores `PRIMARY` before `wtype`
     injects the chord (`cancelled` still marks the buffer `taken_over`
-    immediately, and `registered` does not overwrite `taken_over` back to
-    `owned`). If both buffers are already `taken_over` when registration
-    completes, `Emit` skips injecting the chord (neither buffer holds the
-    transcript; [`output-modes.md`](./output-modes.md#principles) P4–P5), logs
-    the pre-chord takeover, finishes draining and destroying both cancelled
-    sources until both reach `settled`, and returns `nil`; if only one buffer
-    was taken over, the other still serves the transcript and `wtype` runs
-    normally.
+    immediately, and `registered` does not overwrite `taken_over` or `settled`
+    back to `owned`). If neither buffer is `owned` when registration completes
+    (both are already `taken_over` or `settled`), `Emit` skips injecting the
+    chord (neither buffer holds the transcript;
+    [`output-modes.md`](./output-modes.md#principles) P4–P5), logs the
+    pre-chord takeover, waits for any buffer still draining `taken_over` to
+    reach `settled`, and returns `nil`; if only one buffer was taken over, the
+    other still serves the transcript and `wtype` runs normally.
   - If registration times out or fails, `Emit` skips injecting the chord, waits
     for any buffer already draining `taken_over` to reach `settled`, runs
     bounded cleanup for still-active (`unregistered`/`owned`) buffers, closes
@@ -259,12 +267,13 @@ selections survive daemon exit.
     from `ctx` so the settlement loop keeps draining protocol and writer events
     while the chord is injected, and `finished`, socket errors, or cancellation
     abort `wtype` immediately.
-  - The `350 ms` ceiling timer starts once `wtype` succeeds, giving the focused
-    window the full window after chord injection. On the normal path (no
-    `finished`, socket/protocol error, or `ctx.Done()`), `Emit` waits for
-    `chord_completed` before tearing down the settlement loop and returning so a
-    fast `PRIMARY` receipt never cancels `wtype` while it is still releasing
-    modifier keys.
+  - The `350 ms` ceiling timer starts once `wtype` succeeds if any buffer is
+    still `owned`, giving the focused window the full window after chord
+    injection (if no buffer remains `owned`, no timer is needed). On the normal
+    path (no `finished`, socket/protocol error, or `ctx.Done()`), `Emit` waits
+    for `chord_completed` before tearing down the settlement loop and returning
+    so a fast `PRIMARY` receipt never cancels `wtype` while it is still
+    releasing modifier keys.
   - Every channel send from the reader, writer, cleanup, and `wtype` goroutines
     selects on a shutdown signal so closing the paste connection and cancelling
     shutdown always lets all goroutines exit cleanly before `Emit` returns.
@@ -285,8 +294,8 @@ selections survive daemon exit.
   | Mode | `PRIMARY` settles on | `CLIPBOARD` settles on |
   | :--- | :--- | :--- |
   | `paste-restore-previous` (Option A) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | `350 ms` lease or `cancelled` (restores on lease expiry; `Emit` waits for both) |
-  | `paste-restore-previous` (Option B) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | Handed off to persistent `wl-copy` once `chord_started` and `PRIMARY` has settled (unless `taken_over`) |
-  | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling (destroying the source clears `PRIMARY`) | Handed off to persistent `wl-copy` once `chord_started` and `PRIMARY` has settled (unless `taken_over`) |
+  | `paste-restore-previous` (Option B) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | Handed off to persistent `wl-copy` once `chord_started` and `PRIMARY` has left `unregistered`/`owned` (unless `CLIPBOARD` is `taken_over`) |
+  | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling (destroying the source clears `PRIMARY`) | Handed off to persistent `wl-copy` once `chord_started` and `PRIMARY` has left `unregistered`/`owned` (unless `CLIPBOARD` is `taken_over`) |
   | `paste-clear` | First `send_completed`, `cancelled`, or `350 ms` ceiling | `350 ms` ceiling or `cancelled` so GUI readers keep the full window; destroying the source is the clear |
 
 - **Immediate takeover detection.** When any external client copies during
@@ -375,8 +384,9 @@ selections survive daemon exit.
     or access revoked) or the reader goroutine reports a socket/protocol error
     mid-`Emit` (such as `MSG_CTRUNC`, an empty fd queue on `send`,
     `wl_display.error`, or compositor disconnect), the shell cancels any
-    in-flight `wtype` goroutine, destroys the device if the socket is still live
-    (or closes `Conn` on a dead socket), aborts waiting on active sources, waits
+    in-flight `wtype` goroutine, destroys still-active sources (installing
+    tombstones first) and the device if the socket is still live (or closes
+    `Conn` on a dead socket), aborts waiting on active sources, waits
     for any buffer already in `cleaning_up` or draining `taken_over` to reach
     `settled` (never double-restoring it), runs bounded cleanup for still-active
     (`unregistered`/`owned`) buffers whose selection was set, and returns the
