@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `f0b6b5d`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `c6c1585`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -175,19 +175,23 @@ selections survive daemon exit.
   immediately (`zwlr_data_control_offer_v1.destroy`) because prior snapshots
   stay on `wl-paste`.
 - **Effectful shell (`SCM_RIGHTS` and bounded writers).** `Conn.Dispatch` in
-  [`conn.go`](../../internal/wayland/conn.go) queues incoming `SCM_RIGHTS` file
-  descriptors in FIFO order and delivers them to event handlers in decode order
-  (closing any remainder on `Conn.Close`). If `ReadMsgUnix` reports
-  `MSG_CTRUNC` (or a `send` event decodes with an empty FIFO queue), the queue
-  can no longer align with events, so `Conn.Dispatch` fails and closes the
-  connection loudly rather than shifting descriptors or substituting fd `0`. Each source
-  advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
-  `UTF8_STRING`, `STRING`, `TEXT`) and hands each offered-MIME `send` fd to a
-  bounded writer goroutine (setting the fd non-blocking so the default `250 ms`
-  write deadline is enforced by the runtime poller rather than blocking an OS
-  thread). Each writer closes its fd and feeds `send_completed` (or a logged
-  transfer failure) to the pure machine; a `send` for an unoffered MIME type
-  closes the fd immediately without writing and does not emit `send_completed`.
+  [`conn.go`](../../internal/wayland/conn.go) receives incoming `SCM_RIGHTS`
+  file descriptors atomically with `MSG_CMSG_CLOEXEC` (so child processes such
+  as `wtype` and daemonized `wl-copy` can never inherit a reader's pipe write
+  end and wedge the reader waiting for EOF), queues them in FIFO order, and
+  delivers them to event handlers in decode order (closing any remainder on
+  `Conn.Close`). If `recvmsg` reports `MSG_CTRUNC` (or a `send` event decodes
+  with an empty FIFO queue), the queue can no longer align with events, so
+  `Conn.Dispatch` fails and closes the connection loudly rather than shifting
+  descriptors or substituting fd `0`. Each source advertises plain-text MIME
+  types (`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`,
+  `TEXT`) and hands each offered-MIME `send` fd to a bounded writer goroutine
+  (setting the fd non-blocking so the default `250 ms` write deadline is
+  enforced by the runtime poller rather than blocking an OS thread) that writes
+  the cleaned UTF-8 transcript bytes. Each writer closes its fd and feeds
+  `send_completed` (or a logged transfer failure) to the pure machine; a `send`
+  for an unoffered MIME type closes the fd immediately without writing and does
+  not emit `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
@@ -257,7 +261,10 @@ selections survive daemon exit.
   active (for example, `CLIPBOARD` still in its `350 ms` lease after `PRIMARY`
   settles early under Option A), launching `wl-copy` must not block the
   `Conn.Dispatch` loop; `Emit` waits for both buffers' cleanup writes to finish
-  before returning.
+  before returning. If a `wl-copy` handoff fails or exceeds
+  `ClipboardLaunchTimeout` (`3 s`), the shell still drains in-flight writers,
+  destroys the in-process source, logs the failure, and joins the cleanup error
+  into `Emit`'s return value.
 - **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
   on `PRIMARY` transitions it to `served` and starts cleanup; any additional
   `send` arriving before source destruction is served or closed cleanly without
@@ -292,14 +299,18 @@ selections survive daemon exit.
   the error joined with any cleanup error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
-  destroys the active sources immediately and runs bounded cleanup
-  (`ClipboardLaunchTimeout = 3s` per buffer) for non-taken-over buffers.
+  destroys still-active sources immediately, waits for any in-flight `send`
+  writers (bounded by their `250 ms` write deadline) and any buffer already in
+  `cleaning_up` (never double-restoring it), and runs bounded cleanup
+  (`ClipboardLaunchTimeout = 3 s` per buffer) for remaining non-taken-over
+  buffers before `Emit` returns.
 
 ### Risks
 
 | Risk | Mitigation |
 | :--- | :--- |
 | Late `send` event on a destroyed source leaves an orphaned `SCM_RIGHTS` fd in the FIFO queue and shifts later events | Keep a tombstone handler on destroyed source IDs until `wl_display.delete_id` arrives, popping and closing any late fd |
+| Incoming `SCM_RIGHTS` pipe fd without `FD_CLOEXEC` is inherited by `wtype` or daemonized `wl-copy`, wedging the pasting app waiting for EOF | Receive `SCM_RIGHTS` atomically with `MSG_CMSG_CLOEXEC` so child processes never inherit reader pipe fds |
 | Kernel truncates ancillary data (`MSG_CTRUNC`), dropping one or more `SCM_RIGHTS` fds and desynchronizing the FIFO queue | Fail and close the paste connection loudly on `MSG_CTRUNC` rather than delivering mismatched fds to later events |
 | Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before destroying the source |
 | Synchronous `wl-copy` handoff blocks `Conn.Dispatch` or leaves a vacancy gap while replacing the in-process source | Transition the buffer to `cleaning_up`, launch `wl-copy` off the dispatch loop while the in-process source remains alive until handoff completes, then drain writers and destroy the source |
@@ -333,8 +344,9 @@ selections survive daemon exit.
   while `CLIPBOARD` continues serving its lease, unread-buffer ceiling expiry,
   `cancelled` takeover suppression, clean `wl-copy` handoff, paste with the
   overlay disabled, and `CLIPBOARD` `send` MIME-type logging; `internal/wayland`
-  unit tests cover FIFO `SCM_RIGHTS` delivery, `MSG_CTRUNC` fail-loud handling,
-  and destroyed-source tombstone fd draining.
+  unit tests cover FIFO `SCM_RIGHTS` delivery with `FD_CLOEXEC` verified on
+  received fds, `MSG_CTRUNC` fail-loud handling, and destroyed-source tombstone
+  fd draining.
 
 ## Open Questions
 
