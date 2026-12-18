@@ -9,7 +9,7 @@ next: "Frozen (D1): do not start Task s1 until an owner-confirmed model triggers
 
 # Plan: Next-generation AOT runtimes (ExecuTorch / IREE)
 
-**Status:** 2026-12-18. Completed against the tree, written against `af45e56`. **Frozen under D1** — do not execute any task until an explicit unfreeze trigger holds.
+**Status:** 2026-12-18. Completed against the tree, written against `d03fc98`. **Frozen under D1** — do not execute any task until an explicit unfreeze trigger holds.
 **Design:** [`next-gen-runtimes-executorch-iree.md`](next-gen-runtimes-executorch-iree.md).
 
 **Precedence:**
@@ -76,7 +76,7 @@ Files touched **only after** Task `s1` confirms an unfreeze trigger and selects 
   - Neither IREE nor ExecuTorch is pre-selected ahead of a trigger (D4); upstream artifact availability and the `mavor-bench` spike settle which one goes first.
   - Never record projected or unmeasured numbers in benchmark tables; every GPU row requires proof of a live GPU backend and enumerated device.
   - Do not add `torch-mlir`, `iree-compile`, or PyTorch `torch.export` to `yolo-jail.toml` or CI while frozen.
-- **Preconditions:** **Frozen gate.** Owner has explicitly unfrozen this design and named the candidate model; clean worktree on `af45e56`. Stop and report immediately if no D1 unfreeze trigger is confirmed.
+- **Preconditions:** **Frozen gate.** Owner has explicitly unfrozen this design and named the candidate model; clean worktree on `d03fc98`. Stop and report immediately if no D1 unfreeze trigger is confirmed.
 - **Change:**
   - Run `mavor-bench` on the triggering model across applicable shipped runtimes and against the out-of-tree AOT worker binary on the same WAV fixture.
   - Update `docs/design/next-gen-runtimes-executorch-iree.md` with the measured trigger evidence, the D4 runtime ruling, and the exact worker binary name, artifact path convention, and `/health` + transcription endpoint contract for Task `s2`.

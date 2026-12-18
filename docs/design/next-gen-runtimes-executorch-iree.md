@@ -1,10 +1,10 @@
 ---
 title: "AOT runtimes (ExecuTorch and IREE) stay frozen until a measured model demands them"
 author: "Matthew Schulkind"
-date: 2026-12-17
+date: 2026-12-18
 status: accepted
 stage: DECIDED
-next: "Keep frozen until a measured benchmark shows a target model that existing runtimes cannot serve within latency or memory targets; then write a spike plan before adding any AOT toolchain"
+next: "Keep frozen (D1) until a measured benchmark shows a target model that existing runtimes cannot serve within latency or memory targets; then execute next-gen-runtimes-executorch-iree-plan.md (starting with Task s1)"
 tags: [design, architecture, runtimes, executorch, iree, vulkan, ggml, onnx]
 summary: "Settled architectural boundary for ahead-of-time compiled inference runtimes (ExecuTorch, IREE): stays frozen while shipped runtimes clear dictation latency and memory targets, and defines the catalog-driven seam and unfreeze gates if ever adopted."
 vantage:
@@ -13,7 +13,7 @@ vantage:
 
 # AOT runtimes (ExecuTorch and IREE) stay frozen until a measured model demands them
 
-**Status:** 2026-12-17. Nothing built; audited against `7be6722` and [`model-benchmarks.md`](../reports/model-benchmarks.md) (`8b6b929`). Frozen on [`roadmap.md`](../roadmap.md) under *Deferred / Long-Term Boundaries*.
+**Status:** 2026-12-18. Nothing built; audited against `d03fc98` and [`model-benchmarks.md`](../reports/model-benchmarks.md) (`8b6b929`). Companion implementation plan completed; frozen on [`roadmap.md`](../roadmap.md) under *Deferred / Long-Term Boundaries*.
 
 > **In short.** `mavor`'s shipped runtimes already exceed dictation latency targets by an order of magnitude on CPU and GPU, so ahead-of-time (AOT) compiled runtimes (IREE and ExecuTorch) stay frozen; if a future model ever forces adoption, it plugs into the existing catalog-driven `models.Runtime` and `speech.Transcriber` seam with no `engine` key and starts behind an isolated process boundary.
 
@@ -27,7 +27,7 @@ vantage:
 
 **Needs your ruling:** None (designer decisions recorded in [Decision Ledger](#decision-ledger); owner may overturn).
 
-**Reads with:** [`model-benchmarks.md`](../reports/model-benchmarks.md) (measured speed and memory for shipped runtimes), [`configuration-surface.md`](./configuration-surface.md) (no-`engine`-key and cgo-always invariants), [`open-weight-models-and-runtimes.md`](../research/open-weight-models-and-runtimes.md) (broader runtime landscape), [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon seams), [`roadmap.md`](../roadmap.md) (deferred priority placement).
+**Reads with:** [`next-gen-runtimes-executorch-iree-plan.md`](./next-gen-runtimes-executorch-iree-plan.md) (completed companion implementation plan, frozen under D1 until an unfreeze trigger holds), [`model-benchmarks.md`](../reports/model-benchmarks.md) (measured speed and memory for shipped runtimes), [`configuration-surface.md`](./configuration-surface.md) (no-`engine`-key and cgo-always invariants), [`open-weight-models-and-runtimes.md`](../research/open-weight-models-and-runtimes.md) (broader runtime landscape), [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon seams), [`roadmap.md`](../roadmap.md) (deferred priority placement).
 
 ---
 
@@ -108,7 +108,7 @@ Neither IREE nor ExecuTorch is pre-selected ahead of a trigger. Whichever runtim
 If an unfreeze trigger is met, the new runtime must preserve `mavor`'s existing runtime/placement split rather than introducing a parallel configuration surface:
 
 - **Pure decision core (`internal/models`):** `models.Catalog` and `models.RuntimeFor` remain the sole mapping from a family-prefixed model name to its `models.Runtime` (a new constant such as `RuntimeIREE` or `RuntimeExecuTorch`). `models.Select` derives `models.Placement` from runtime plus `[advanced]`. **`config.toml` never gains an `engine` key** (preserving [`configuration-surface.md`](./configuration-surface.md) [§3](./configuration-surface.md#3-two-axes-welded-into-one-enum)).
-- **Effectful shell (`internal/speech`):** `speech.Resolve` validates the local artifact path (`.vmfb`/`.so` or `.pte`) and `speech.Factory` builds a `speech.Transcriber` implementation ([`internal/speech/speech.go`](../../internal/speech/speech.go#L22-L27)).
+- **Effectful shell (`internal/speech`):** `speech.Resolve` validates the local artifact path (`.vmfb`/`.so` or `.pte`) and `speech.Factory` builds a `speech.Transcriber` implementation ([`internal/speech/speech.go`](../../internal/speech/speech.go#L25-L30)).
 - **Process boundary and one-writer rule:** the daemon's serialized transcription loop (`internal/daemon`) stays the sole caller of `Transcriber.Transcribe`. Any initial AOT integration runs behind an isolated `local-server` or worker subprocess boundary rather than linking a second C++ ML runtime into `bin/mavor`; in-process cgo linking is considered only if a benchmark proves IPC overhead dominates total latency.
 
 ### Failure modes, GPU truth, and forbidden behavior
