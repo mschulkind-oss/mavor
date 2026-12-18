@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-17, verified against `3a2b351`. MEASURED: the late-reader
+**Status:** 2026-12-17, verified against `508ccd9`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -161,24 +161,36 @@ selections survive daemon exit.
   `context_cancelled`) plus the active output mode, it decides the next action
   for each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`).
   No I/O or Wayland calls live here.
-- **Effectful shell.** `internal/wayland` binds `zwlr_data_control_manager_v1`
-  and `zwlr_data_control_device_v1` (reusing the existing `wl_seat` binding),
-  advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
-  `UTF8_STRING`, `STRING`, `TEXT`), extends `Conn.Dispatch` in
-  [`conn.go`](../../internal/wayland/conn.go) to pass incoming `SCM_RIGHTS` file
-  descriptors to event handlers (currently closed and discarded), writes
-  transcript bytes to each offered-MIME `send` fd with a bounded write timeout
-  (default `250 ms`), closes the fd, and feeds events to the pure machine. A
-  `send` for an unoffered MIME type closes the fd without writing and does not
-  emit `send_completed`.
+- **Effectful shell.** `output.Paste` opens its own dedicated Wayland `Conn`
+  (binding only `wl_seat` and `zwlr_data_control_manager_v1` v2+, independent
+  of the overlay's `Display` and `zwlr_layer_shell_v1` so paste works with the
+  overlay disabled and never contends with the overlay render loop on
+  `Conn.Dispatch`). It advertises plain-text MIME types
+  (`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`),
+  extends `Conn.Dispatch` in [`conn.go`](../../internal/wayland/conn.go) to
+  queue incoming `SCM_RIGHTS` file descriptors in FIFO order and deliver them
+  to event handlers in decode order (closing any remainder on `Conn.Close`),
+  and hands each offered-MIME `send` fd to a bounded writer goroutine (default
+  `250 ms` write timeout) so a stalled reader never blocks the dispatch loop.
+  Each writer closes its fd and feeds `send_completed` (or a logged transfer
+  failure) to the pure machine. A `send` for an unoffered MIME type closes the
+  fd immediately without writing and does not emit `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
-- **One writer per phase.** During `Emit`, the in-process data-control source is
-  the single owner of `CLIPBOARD` and `PRIMARY`. Calling `set_selection` and
-  `set_primary_selection` followed by a `wl_display.sync` roundtrip proves
-  registration synchronously — eliminating subprocess exec latency and
-  `wl-paste` polling on the front edge.
+- **One writer per phase and one dispatch reader.** During `Emit`, the
+  in-process data-control source is the single owner of `CLIPBOARD` and
+  `PRIMARY`, and a single dispatch loop owns reads on the paste connection.
+  Calling `set_selection` and `set_primary_selection` followed by a
+  `wl_display.sync` roundtrip proves registration synchronously — eliminating
+  subprocess exec latency and `wl-paste` polling on the front edge.
+- **Destroyed-source tombstone until `wl_display.delete_id`.** When `mavor`
+  destroys a `zwlr_data_control_source_v1`, the compositor may still have a
+  `send` event (carrying an `SCM_RIGHTS` fd) in flight for that object ID.
+  `Conn` keeps a tombstone handler on the destroyed ID until
+  `wl_display.delete_id` arrives; the tombstone pops and closes any late `send`
+  fd (and ignores `cancelled`) so the FIFO descriptor queue never shifts onto a
+  later event.
 - **Per-buffer settlement by mode.** Each buffer settles independently under the
   same receipt ceiling (default `350 ms`, matching current `LeaseDuration`):
 
@@ -216,13 +228,28 @@ selections survive daemon exit.
   existing behavior from
   [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md#bounded-restoration-and-failure-reporting)
   (zero-byte snapshot clears; unreadable snapshot skips restoration and logs).
-- **Missing protocol.** If the compositor does not advertise
-  `zwlr_data_control_manager_v1`, initialization fails loudly and `mavor doctor`
-  reports it; there is no silent fallback to an unlogged timed guess.
+- **Chord injection failure.** If `wtype` fails to inject the paste chord,
+  `Emit` logs the error, skips waiting for a receipt that will never arrive,
+  and runs immediate per-buffer cleanup for non-taken-over buffers.
+- **Missing protocol or version.** `set_primary_selection` requires
+  `zwlr_data_control_manager_v1` version 2 or later (version 1 covers
+  `CLIPBOARD` only). If the compositor omits `wl_seat` or
+  `zwlr_data_control_manager_v1` v2+, initialization fails loudly and
+  `mavor doctor` reports it; there is no silent fallback to an unlogged timed
+  guess.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
   destroys the active sources immediately and runs bounded cleanup
   (`ClipboardLaunchTimeout = 3s` per buffer) for non-taken-over buffers.
+
+### Risks
+
+| Risk | Mitigation |
+| :--- | :--- |
+| Late `send` event on a destroyed source leaves an orphaned `SCM_RIGHTS` fd in the FIFO queue and shifts later events | Keep a tombstone handler on destroyed source IDs until `wl_display.delete_id` arrives, popping and closing any late fd |
+| Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before `wl-copy` handoff |
+| Compositor advertises `zwlr_data_control_manager_v1` v1 without `set_primary_selection` | Require v2+ during binding and fail loudly at startup and in `mavor doctor` rather than sending an invalid opcode |
+| Late `CLIPBOARD` reader past `350 ms` under Option A still reads restored text | Log every `CLIPBOARD` `send` with MIME type and elapsed time so future changes rest on measured readers |
 
 ### Non-goals
 
@@ -249,7 +276,9 @@ selections survive daemon exit.
   handoff (restore or `leave`) is never misclassified as external takeover.
 - Headless Sway integration tests cover immediate `PRIMARY` receipt restore,
   unread-buffer ceiling expiry, `cancelled` takeover suppression, clean
-  `wl-copy` handoff, and `CLIPBOARD` `send` MIME-type logging.
+  `wl-copy` handoff, paste with the overlay disabled, and `CLIPBOARD` `send`
+  MIME-type logging; `internal/wayland` unit tests cover FIFO `SCM_RIGHTS`
+  delivery and destroyed-source tombstone fd draining.
 
 ## Open Questions
 
