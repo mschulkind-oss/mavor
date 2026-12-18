@@ -182,12 +182,36 @@ type Output struct {
 	// synthetic keystrokes drops more of them the faster they arrive, and
 	// this is the knob that slows typing down for one.
 	TypingDelayMS *int `toml:"typing_delay_ms"`
+
+	// Rules is an optional ordered list of per-application output overrides.
+	// First matching rule wins; nil by default.
+	Rules []OutputRule `toml:"rules,omitempty"`
+}
+
+// OutputRule overrides output delivery settings when the focused window matches
+// all non-empty matchers.
+type OutputRule struct {
+	AppID         string `toml:"app_id,omitempty"`
+	Class         string `toml:"class,omitempty"`
+	Title         string `toml:"title,omitempty"`
+	Mode          string `toml:"mode,omitempty"`
+	PasteChord    string `toml:"paste_chord,omitempty"`
+	TypingDelayMS *int   `toml:"typing_delay_ms,omitempty"`
 }
 
 // PasteDelivered reports whether the mode delivers by paste chord.
 func (o Output) PasteDelivered() bool {
 	switch o.Mode {
 	case OutputModePasteLeaveTranscript, OutputModePasteRestorePrevious, OutputModePasteClear:
+		return true
+	}
+	return false
+}
+
+// TypingDelivered reports whether the mode delivers by typing keystrokes.
+func (o Output) TypingDelivered() bool {
+	switch o.Mode {
+	case OutputModeTypeOnly, OutputModeTypeLeaveTranscript:
 		return true
 	}
 	return false
@@ -221,24 +245,73 @@ func (o Output) CopyOnly() bool {
 	return o.Mode == OutputModeCopyOnly
 }
 
+func isValidOutputMode(mode string) bool {
+	switch mode {
+	case OutputModePasteLeaveTranscript, OutputModePasteRestorePrevious, OutputModePasteClear,
+		OutputModeTypeOnly, OutputModeTypeLeaveTranscript, OutputModeCopyOnly:
+		return true
+	}
+	return false
+}
+
 // ValidateMode rejects misspellings rather than silently enabling injection.
 func (o Output) ValidateMode() error {
-	switch o.Mode {
-	case "", OutputModePasteLeaveTranscript, OutputModePasteRestorePrevious, OutputModePasteClear, OutputModeTypeOnly, OutputModeTypeLeaveTranscript, OutputModeCopyOnly:
-		switch o.ClipboardBackend {
-		case "", "wayland":
-			return nil
-		case "x11":
-			if o.CopyOnly() {
-				return nil
-			}
-			return fmt.Errorf("config: output.clipboard_backend x11 requires output.mode copy-only")
-		default:
-			return fmt.Errorf("config: unknown output.clipboard_backend %q (want wayland or x11)", o.ClipboardBackend)
-		}
-	default:
+	if o.Mode != "" && !isValidOutputMode(o.Mode) {
 		return fmt.Errorf("config: unknown output.mode %q (want %s)", o.Mode, strings.Join(OutputModes, ", "))
 	}
+	switch o.ClipboardBackend {
+	case "", "wayland":
+	case "x11":
+		if !o.CopyOnly() {
+			return fmt.Errorf("config: output.clipboard_backend x11 requires output.mode copy-only")
+		}
+	default:
+		return fmt.Errorf("config: unknown output.clipboard_backend %q (want wayland or x11)", o.ClipboardBackend)
+	}
+
+	baseMode := o.Mode
+	if baseMode == "" {
+		baseMode = DefaultOutputMode
+	}
+	for i, r := range o.Rules {
+		if r.AppID == "" && r.Class == "" && r.Title == "" {
+			return fmt.Errorf("config: output.rules[%d] must set at least one matcher (app_id, class, or title)", i)
+		}
+		if r.Mode == "" && r.PasteChord == "" && r.TypingDelayMS == nil {
+			return fmt.Errorf("config: output.rules[%d] must set at least one override (mode, paste_chord, or typing_delay_ms)", i)
+		}
+		if r.Mode != "" && !isValidOutputMode(r.Mode) {
+			return fmt.Errorf("config: unknown output.rules[%d].mode %q (want %s)", i, r.Mode, strings.Join(OutputModes, ", "))
+		}
+		effectiveMode := r.Mode
+		if effectiveMode == "" {
+			effectiveMode = baseMode
+		}
+		effective := Output{Mode: effectiveMode}
+		if o.ClipboardBackend == "x11" && !effective.CopyOnly() {
+			return fmt.Errorf("config: output.rules[%d].mode %q is invalid with output.clipboard_backend x11 (must be copy-only)", i, effectiveMode)
+		}
+		if r.PasteChord != "" {
+			if !effective.PasteDelivered() {
+				return fmt.Errorf("config: output.rules[%d].paste_chord requires a paste-delivered effective mode (got %q)", i, effectiveMode)
+			}
+			if strings.TrimSpace(r.PasteChord) == "" {
+				return fmt.Errorf("config: output.rules[%d].paste_chord must not be empty", i)
+			}
+			if _, _, err := ParsePasteChord(r.PasteChord); err != nil {
+				return fmt.Errorf("config: invalid output.rules[%d].paste_chord: %w", i, err)
+			}
+		}
+		if r.TypingDelayMS != nil {
+			if *r.TypingDelayMS < 1 {
+				return fmt.Errorf("config: output.rules[%d].typing_delay_ms must be >= 1 (got %d)", i, *r.TypingDelayMS)
+			}
+			if !effective.TypingDelivered() {
+				return fmt.Errorf("config: output.rules[%d].typing_delay_ms requires a typing-delivered effective mode (got %q)", i, effectiveMode)
+			}
+		}
+	}
+	return nil
 }
 
 // Preview configures the text shown in the overlay while you speak. It is

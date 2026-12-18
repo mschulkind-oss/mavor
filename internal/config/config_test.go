@@ -654,3 +654,114 @@ func TestClipboardBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputRulesLoadAndValidation(t *testing.T) {
+	validTOML := `
+[output]
+mode = "paste-leave-transcript"
+paste_chord = "shift+insert"
+
+[[output.rules]]
+app_id = "kitty"
+title = "*nvim*"
+mode = "copy-only"
+
+[[output.rules]]
+class = "Slack"
+paste_chord = "ctrl+v"
+
+[[output.rules]]
+app_id = "remmina"
+mode = "type-only"
+typing_delay_ms = 5
+`
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte(validTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("valid rules failed: %v", err)
+	}
+	if len(cfg.Output.Rules) != 3 || cfg.Output.Rules[2].TypingDelayMS == nil || *cfg.Output.Rules[2].TypingDelayMS != 5 {
+		t.Fatalf("unexpected rules: %+v", cfg.Output.Rules)
+	}
+
+	// Configs without [[output.rules]] keep Rules == nil.
+	emptyCfg, err := Load(writeConfig(t, "[output]\nmode = \"copy-only\"\n"))
+	if err != nil {
+		t.Fatalf("empty rules config failed: %v", err)
+	}
+	if emptyCfg.Output.Rules != nil {
+		t.Fatalf("expected Rules == nil, got %+v", emptyCfg.Output.Rules)
+	}
+
+	invalidCases := []struct {
+		name string
+		toml string
+		want string
+	}{
+		{"no matcher", "[output]\n[[output.rules]]\npaste_chord = \"ctrl+v\"\n", "rules[0]"},
+		{"no override", "[output]\n[[output.rules]]\napp_id = \"kitty\"\n", "rules[0]"},
+		{"bad mode", "[output]\n[[output.rules]]\napp_id = \"kitty\"\nmode = \"bogus\"\n", "mode"},
+		{"bad chord", "[output]\n[[output.rules]]\napp_id = \"kitty\"\npaste_chord = \"ctrl+shift\"\n", "paste_chord"},
+		{"chord on copy-only", "[output]\n[[output.rules]]\napp_id = \"kitty\"\nmode = \"copy-only\"\npaste_chord = \"ctrl+v\"\n", "paste_chord"},
+		{"delay zero", "[output]\n[[output.rules]]\napp_id = \"kitty\"\nmode = \"type-only\"\ntyping_delay_ms = 0\n", "typing_delay_ms"},
+		{"delay on paste", "[output]\n[[output.rules]]\napp_id = \"kitty\"\ntyping_delay_ms = 5\n", "typing_delay_ms"},
+		{"x11 non-copy rule", "[output]\nmode = \"copy-only\"\nclipboard_backend = \"x11\"\n[[output.rules]]\napp_id = \"kitty\"\nmode = \"type-only\"\n", "x11"},
+		{"second rule invalid", "[output]\n[[output.rules]]\napp_id = \"kitty\"\nmode = \"copy-only\"\n[[output.rules]]\nclass = \"Slack\"\nmode = \"bogus\"\n", "rules[1]"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(f, []byte(tc.toml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(f)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got err=%v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParsePasteChord(t *testing.T) {
+	tests := []struct {
+		chord    string
+		wantMods []string
+		wantKey  string
+		wantErr  bool
+	}{
+		{chord: "", wantMods: []string{"shift"}, wantKey: "Insert"},
+		{chord: "shift+insert", wantMods: []string{"shift"}, wantKey: "Insert"},
+		{chord: "ctrl+shift+v", wantMods: []string{"ctrl", "shift"}, wantKey: "v"},
+		{chord: "control+alt+super+f12", wantMods: []string{"ctrl", "alt", "logo"}, wantKey: "F12"},
+		{chord: "insert", wantMods: nil, wantKey: "Insert"},
+		{chord: "shift+", wantErr: true},
+		{chord: "ctrl+shift", wantErr: true},
+		{chord: "shift+insert+v", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.chord, func(t *testing.T) {
+			mods, key, err := ParsePasteChord(tc.chord)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ParsePasteChord(%q) err = %v, wantErr = %v", tc.chord, err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if key != tc.wantKey || !reflect.DeepEqual(mods, tc.wantMods) {
+				t.Fatalf("ParsePasteChord(%q) = (%v, %q), want (%v, %q)", tc.chord, mods, key, tc.wantMods, tc.wantKey)
+			}
+		})
+	}
+}
+
+func TestOutputTypingDelivered(t *testing.T) {
+	for _, mode := range OutputModes {
+		want := mode == OutputModeTypeOnly || mode == OutputModeTypeLeaveTranscript
+		if got := (Output{Mode: mode}).TypingDelivered(); got != want {
+			t.Errorf("Output{Mode: %q}.TypingDelivered() = %v, want %v", mode, got, want)
+		}
+	}
+}

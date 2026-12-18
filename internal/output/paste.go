@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/mschulkind-oss/mavor/internal/config"
 )
 
 // Architecture and invariants: docs/reference/paste-based-output-dispatch.md
@@ -101,42 +103,9 @@ func (RealLauncher) Start(ctx context.Context, stdin []byte, name string, args .
 // into wtype command line arguments that depress modifiers, press and release the target key,
 // and release modifiers in reverse order.
 func ChordToWtypeArgs(chord string) ([]string, error) {
-	chord = strings.TrimSpace(chord)
-	if chord == "" {
-		chord = "shift+insert"
-	}
-	parts := strings.Split(chord, "+")
-	var mods []string
-	var key string
-
-	for _, part := range parts {
-		p := strings.ToLower(strings.TrimSpace(part))
-		if p == "" {
-			continue
-		}
-		switch p {
-		case "shift":
-			mods = append(mods, "shift")
-		case "ctrl", "control":
-			mods = append(mods, "ctrl")
-		case "alt", "meta":
-			mods = append(mods, "alt")
-		case "altgr":
-			mods = append(mods, "altgr")
-		case "super", "logo", "win":
-			mods = append(mods, "logo")
-		case "capslock":
-			mods = append(mods, "capslock")
-		default:
-			if key != "" {
-				return nil, fmt.Errorf("chord %q contains multiple keys (%q and %q)", chord, key, p)
-			}
-			key = normalizeKeyName(p)
-		}
-	}
-
-	if key == "" {
-		return nil, fmt.Errorf("chord %q contains no key", chord)
+	mods, key, err := config.ParsePasteChord(chord)
+	if err != nil {
+		return nil, err
 	}
 
 	var args []string
@@ -148,30 +117,6 @@ func ChordToWtypeArgs(chord string) ([]string, error) {
 		args = append(args, "-m", mods[i])
 	}
 	return args, nil
-}
-
-func normalizeKeyName(key string) string {
-	switch strings.ToLower(key) {
-	case "insert", "ins":
-		return "Insert"
-	case "return", "enter":
-		return "Return"
-	case "escape", "esc":
-		return "Escape"
-	case "tab":
-		return "Tab"
-	case "space":
-		return "space"
-	case "backspace":
-		return "BackSpace"
-	case "delete", "del":
-		return "Delete"
-	default:
-		if strings.HasPrefix(strings.ToLower(key), "f") && len(key) > 1 {
-			return "F" + key[1:]
-		}
-		return key
-	}
 }
 
 // Paste dispatches transcripts by placing text into Wayland selection buffers
