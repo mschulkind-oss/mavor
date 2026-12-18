@@ -87,7 +87,7 @@ func TestRootHelpListsEveryCommand(t *testing.T) {
 		t.Fatalf("mavor --help: %v", err)
 	}
 	for _, cmd := range []string{
-		"daemon", "toggle", "start", "stop", "status", "doctor",
+		"daemon", "toggle", "start", "stop", "status", "transcribe", "doctor",
 		"setup", "config", "service", "models", "paths", "gc", "logs", "history", "version",
 	} {
 		if !strings.Contains(out, cmd) {
@@ -106,6 +106,19 @@ func TestSubcommandHelpNamesItsOwnFlags(t *testing.T) {
 	for _, want := range []string{"--limit", "--pick", "--picker", "--number", "--timestamps", "--json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("history help missing %q", want)
+		}
+	}
+
+	tout, err := execCLI(t, "transcribe", "--help")
+	if err != nil {
+		t.Fatalf("mavor transcribe --help: %v", err)
+	}
+	for _, want := range []string{
+		"--model", "--json", "--word-timestamps", "--prompt",
+		"--hotwords", "--server-url", "--no-gpu", "--threads", "--chunking",
+	} {
+		if !strings.Contains(tout, want) {
+			t.Errorf("transcribe help missing %q", want)
 		}
 	}
 }

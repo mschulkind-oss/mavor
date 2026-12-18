@@ -56,7 +56,7 @@ func newRootCmd() *cobra.Command {
 	add(groupSetup, newSetupCmd(), newDoctorCmd())
 	add(groupCore,
 		newDaemonCmd(), newToggleCmd(), newStartCmd(), newStopCmd(),
-		newStatusCmd(), newLogsCmd(), newHistoryCmd(),
+		newStatusCmd(), newTranscribeCmd(), newLogsCmd(), newHistoryCmd(),
 	)
 	add(groupEnv, newConfigCmd(), newServiceCmd(), newModelsCmd(), newPathsCmd(), newGCCmd(), newVersionCmd())
 	root.AddCommand(newSchemaCmd(root))
@@ -92,9 +92,25 @@ const exitUpgraded = 75
 // RestartPreventExitStatus=78 does not crash-loop every 2 seconds.
 const exitConfig = 78
 
+// cliExitError attaches an explicit process exit code to a command error so
+// callers like `mavor transcribe` can distinguish usage/input errors (1) from
+// configuration/environment errors (78) even when an underlying error wraps
+// os.ErrNotExist.
+type cliExitError struct {
+	code int
+	err  error
+}
+
+func (e *cliExitError) Error() string { return e.err.Error() }
+func (e *cliExitError) Unwrap() error { return e.err }
+
 func exitCodeForError(err error) int {
 	if err == nil {
 		return 0
+	}
+	var ce *cliExitError
+	if errors.As(err, &ce) {
+		return ce.code
 	}
 	if errors.Is(err, daemon.ErrBinaryReplaced) {
 		return exitUpgraded
