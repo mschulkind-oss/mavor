@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `3895944`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `ae41894`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -156,25 +156,30 @@ selections survive daemon exit.
 
 - **Pure settlement machine.** Holds per-buffer state (`unregistered`, `owned`,
   `served`, `taken_over`, `timed_out`, `cleaning_up`, `settled`) independently
-  for `PRIMARY` and `CLIPBOARD`. Given an event (`registered`, `chord_started`,
-  `chord_completed(err)`, `send_completed(buffer)`, `cancelled(buffer)`,
-  `cleanup_completed(buffer)`, `deadline_expired`, `device_failed`,
-  `context_cancelled`) plus the active output mode and prior-snapshot status, it
-  decides the next action for each buffer (`wait`, `restore`, `clear`, `leave`,
-  `skip_restore`, or `cancel_cleanup`). `registered` advances only
-  `unregistered` buffers to `owned` (never overwriting `taken_over` or
-  `settled`). `send_completed` and `deadline_expired` act only on `owned` (and
-  `send_completed` on `PRIMARY` only after `chord_started`), transitioning
-  immediately through `served` or `timed_out` into `cleaning_up` with the
-  mode's cleanup action. In `paste-leave-transcript` and Option B, `CLIPBOARD`
-  (while `owned`) transitions to `cleaning_up` (`leave`) as soon as both
-  `chord_started` has occurred and `PRIMARY` has left `unregistered`/`owned`
-  (checked on `chord_started` as well as when `PRIMARY` enters `cleaning_up`,
-  `taken_over`, or `settled`). `chord_completed(err)` (when `err != nil`),
-  `device_failed`, and `context_cancelled` transition still-active
-  (`unregistered`/`owned`) buffers whose selection was set directly into
-  `cleaning_up`. `taken_over`, `cleaning_up`, and `settled` ignore
-  `send_completed`, `deadline_expired`, and `cancelled` — only
+  for `PRIMARY` and `CLIPBOARD`. Given an event (`registered`,
+  `registration_failed`, `chord_started`, `chord_completed(err)`,
+  `send_completed(buffer)`, `cancelled(buffer)`, `cleanup_completed(buffer)`,
+  `deadline_expired`, `device_failed`, `context_cancelled`) plus the active
+  output mode and prior-snapshot status, it decides the next action for each
+  buffer (`wait`, `restore`, `clear`, `leave`, `skip_restore`, or
+  `cancel_cleanup`). `registered` advances only `unregistered` buffers to
+  `owned` (never overwriting `taken_over` or `settled`). `send_completed` and
+  `deadline_expired` act only on `owned` (and `send_completed` on `PRIMARY`
+  only after `chord_started`), transitioning immediately through `served` or
+  `timed_out` into `cleaning_up` with the mode's cleanup action. In
+  `paste-leave-transcript` and Option B, `CLIPBOARD` (while `owned`)
+  transitions to `cleaning_up` (`leave`) as soon as both `chord_started` has
+  occurred and `PRIMARY` has left `unregistered`/`owned` (checked on
+  `chord_started` as well as when `PRIMARY` enters `cleaning_up`, `taken_over`,
+  or `settled`). `registration_failed`, `chord_completed(err)` (when
+  `err != nil`), `device_failed`, and `context_cancelled` transition
+  still-active (`unregistered`/`owned`) buffers whose selection was set
+  directly into `cleaning_up` with the mode's cleanup action (`leave` on
+  `CLIPBOARD` in `paste-leave-transcript` and Option B, `restore`/`clear`/
+  `skip_restore` in `paste-restore-previous`, `clear` in `paste-clear`), and
+  transition any `unregistered` buffer whose selection was never set directly
+  to `settled` with no cleanup. `taken_over`, `cleaning_up`, and `settled`
+  ignore `send_completed`, `deadline_expired`, and `cancelled` — only
   `cleanup_completed(buffer)` advances `taken_over` or `cleaning_up` to the
   absorbing `settled` state, so an in-flight writer finishing during takeover
   drain cannot trigger a restore over the user's newer copy, and no later event
@@ -246,10 +251,12 @@ selections survive daemon exit.
     pre-chord takeover, waits for any buffer still draining `taken_over` to
     reach `settled`, and returns `nil`; if only one buffer was taken over, the
     other still serves the transcript and `wtype` runs normally.
-  - If registration times out or fails, `Emit` skips injecting the chord, waits
-    for any buffer already draining `taken_over` to reach `settled`, runs
-    bounded cleanup for still-active (`unregistered`/`owned`) buffers, closes
-    the connection, and returns the error.
+  - If registration times out or fails, `Emit` emits `registration_failed`,
+    skips injecting the chord, waits for any buffer already draining
+    `taken_over` to reach `settled`, runs bounded cleanup (including draining
+    already-started in-flight `send` writers) for still-active
+    (`unregistered`/`owned`) buffers whose selection was set, closes the
+    connection, and returns the error (joined with any cleanup error).
 - **Dedicated reader goroutine and async `wtype`.** Once the data device is
   bound, a single dedicated reader goroutine owns all `Conn.Dispatch()` reads
   and forwards protocol events (`registered` from `wl_display.sync`,
@@ -384,13 +391,15 @@ selections survive daemon exit.
     or access revoked) or the reader goroutine reports a socket/protocol error
     mid-`Emit` (such as `MSG_CTRUNC`, an empty fd queue on `send`,
     `wl_display.error`, or compositor disconnect), the shell cancels any
-    in-flight `wtype` goroutine, destroys still-active sources (installing
-    tombstones first) and the device if the socket is still live (or closes
-    `Conn` on a dead socket), aborts waiting on active sources, waits
-    for any buffer already in `cleaning_up` or draining `taken_over` to reach
-    `settled` (never double-restoring it), runs bounded cleanup for still-active
-    (`unregistered`/`owned`) buffers whose selection was set, and returns the
-    error joined with any cleanup error.
+    in-flight `wtype` goroutine (and waits for it to exit before `Emit`
+    returns), destroys still-active sources (installing tombstones first) and
+    the device if the socket is still live (or closes `Conn` on a dead socket),
+    aborts waiting on active sources, waits for any buffer already in
+    `cleaning_up` or draining `taken_over` to reach `settled` (never
+    double-restoring it), runs bounded cleanup (including draining
+    already-started in-flight `send` writers, bounded by their `250 ms` write
+    deadline) for still-active (`unregistered`/`owned`) buffers whose selection
+    was set, and returns the error joined with any cleanup error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
   after selections are set destroys still-active sources immediately (installing
