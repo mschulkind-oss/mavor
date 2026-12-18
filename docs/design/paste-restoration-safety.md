@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `0cf0454`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `95f4a95`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -221,7 +221,14 @@ selections survive daemon exit.
     treats `send_completed` as a paste receipt only after `chord_started` so an
     unexpected pre-chord `PRIMARY` read never restores `PRIMARY` before `wtype`
     injects the chord (`cancelled` still marks the buffer `taken_over`
-    immediately).
+    immediately, and `registered` does not overwrite `taken_over` back to
+    `owned`). If both buffers are already `taken_over` when registration
+    completes, `Emit` skips injecting the chord (neither buffer holds the
+    transcript; [`output-modes.md`](./output-modes.md#principles) P4–P5), logs
+    the pre-chord takeover, finishes draining and destroying both cancelled
+    sources until both reach `settled`, and returns `nil`; if only one buffer
+    was taken over, the other still serves the transcript and `wtype` runs
+    normally.
   - If registration times out or fails, `Emit` skips injecting the chord, runs
     bounded cleanup for non-taken-over buffers, closes the connection, and
     returns the error.
@@ -275,10 +282,14 @@ selections survive daemon exit.
 - **Immediate takeover detection.** When any external client copies during
   `Emit`, the compositor emits `zwlr_data_control_source_v1.cancelled` on that
   buffer's source. The settlement machine marks the buffer `taken_over` and
-  cancels any pending restore, clear, or leave write
+  emits `cancel_cleanup`, cancelling any pending restore, clear, or leave write
   ([`output-modes.md`](./output-modes.md#principles) P5;
-  [`output-modes.md`](./output-modes.md#decision-ledger) D4), closing the
-  check-then-restore race window in the current polling driver.
+  [`output-modes.md`](./output-modes.md#decision-ledger) D4) and closing the
+  check-then-restore race window in the current polling driver. On
+  `cancel_cleanup`, the shell skips spawning `wl-copy`, drains any in-flight
+  `send` writers for that buffer (bounded by the `250 ms` per-fd write timeout),
+  destroys the cancelled source (installing its tombstone first), and emits
+  `cleanup_completed(buffer)` so the buffer reaches `settled`.
 - **Zero-vacancy, non-blocking handoff.** When a buffer settles and needs a
   persistent `wl-copy` handoff (restore of non-empty prior text, or `leave`),
   the pure machine transitions that buffer to `cleaning_up` first so the
@@ -298,12 +309,14 @@ selections survive daemon exit.
     writers proves every started transfer finished, `RestoreDelay` is not needed
     on the in-process path.
   - On the happy path, `Emit` waits for both buffers to reach `settled` (all
-    cleanup handoffs finished) *before* closing the paste `Conn` (keeping each
-    in-process source alive until its `wl-copy` handoff completes) and then
-    waits for the reader goroutine to exit before returning. If a `wl-copy`
-    handoff fails or exceeds `ClipboardLaunchTimeout` (`3 s`), the shell still
-    drains in-flight writers, destroys the in-process source, logs the failure,
-    and joins the cleanup error into `Emit`'s return value.
+    cleanup handoffs and `cancel_cleanup` drains finished) *before* closing the
+    paste `Conn` (keeping each in-process source alive until its `wl-copy`
+    handoff completes) and then waits for the reader goroutine to exit before
+    returning. If a `wl-copy` handoff fails or exceeds `ClipboardLaunchTimeout`
+    (`3 s`), the shell still drains in-flight writers, destroys the in-process
+    source, logs the failure, joins the cleanup error into `Emit`'s return
+    value, and emits `cleanup_completed(buffer)` so that buffer reaches
+    `settled` and the other buffer's handoff still completes.
 - **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
   on `PRIMARY` transitions it to `served` and starts cleanup; any additional
   `send` arriving before source destruction is served or closed cleanly without
