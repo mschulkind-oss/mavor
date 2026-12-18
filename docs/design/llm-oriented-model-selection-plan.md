@@ -1,10 +1,10 @@
 ---
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 depends-on:
   - llm-oriented-model-selection.md
-next: "Implement Task s1 (document parakeet-tdt-0.6b-v2 as the opt-in long-form transducer alternative in docs/choosing-a-model.md)"
+next: "Execute Task s2 (graduate design and plan, repoint inbound links)"
 ---
 
 # Plan: LLM-oriented model selection and long-form transducer guidance

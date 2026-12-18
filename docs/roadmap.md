@@ -35,7 +35,7 @@ Ordering basis: consumer unblocks and release/operational hygiene first, then co
 
 6. [Paste restoration safety](design/paste-restoration-safety.md) — replaces timed clipboard restoration guesses with read-receipts.
 
-7. [Default model selection for long-form prompts](design/llm-oriented-model-selection.md) — decides whether `whisper-base.en` remains default or `parakeet-tdt-0.6b-v2` replaces it.
+7. [Default model selection for long-form prompts](design/llm-oriented-model-selection.md) — retains `whisper-base.en` as default with `parakeet-tdt-0.6b-v2` documented as the opt-in long-form alternative, awaiting graduation.
 
 8. [Packaging & distribution: Vulkan GPU and arm64 releases](design/packaging-and-distribution.md) — resolves whether `mavor` ships Vulkan `whisper.cpp` or `linux/arm64` release artifacts.
 

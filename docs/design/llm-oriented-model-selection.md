@@ -3,8 +3,8 @@ title: "Dictating to LLM agents breaks short-clip model defaults"
 author: "Matthew Schulkind"
 date: 2026-12-18
 status: accepted
-stage: DECIDED
-next: "Execute companion implementation plan llm-oriented-model-selection-plan.md (starting with Task s1)"
+stage: BUILT
+next: "Graduate after review (delete design and plan, remove roadmap item 7, repoint inbound links)"
 tags: [design, llm, models, sherpa, whisper, nemotron, parakeet, benchmarks]
 summary: "Model evaluation criteria for long-form technical dictation to LLM coding agents, audited 68-second stress benchmarks, and the default-model decision (OQ-MOD3)."
 ---
@@ -124,4 +124,4 @@ Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical
 | :--- | :--- | :--- | :--- | :--- |
 | OQ-MOD1 | Promote [`test/fixtures/llm_prompt_68s.wav`](../../test/fixtures/llm_prompt_68s.wav) and `.txt` as the standard long-form stress fixture (`6840627`). | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
 | OQ-MOD2 | Retain linear downsampling in `speech.ReadWAVAudio` while `parec` capture stays 16 kHz mono. | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
-| OQ-MOD3 | Designer decision (owner may overturn): retain `whisper-base.en` as `config.DefaultModel` (Option A). Shipped `advanced.chunking = "auto"` (`ChunkingTranscriber`) already mitigates 30 s boundary drops, while `whisper-base.en` keeps download size (141 MiB vs. 460 MiB archive / ~900 MiB unpacked), peak RSS (374 MB CPU / 132 MB GPU host vs. 1.90 GB), and 68 s latency (4.09 s CPU / 1.00 s Vulkan GPU vs. 10.25 s CPU-only) far lower, with 0.0% 20 s WER (vs. 1.8%) and tied 11.3% 68 s WER. Reject switching the default to `parakeet-tdt-0.6b-v2` (Option B), keeping it as a one-line opt-in long-form transducer alternative (3.6% 68 s CER). | 2026-12-18 | [Contenders and trade-offs](#contenders-and-trade-offs), [Default-model contract](#default-model-contract-non-goals-and-what-done-looks-like) | Partial (`config.DefaultModel` already `whisper-base.en`; `choosing-a-model.md` note pending) |
+| OQ-MOD3 | Designer decision (owner may overturn): retain `whisper-base.en` as `config.DefaultModel` (Option A). Shipped `advanced.chunking = "auto"` (`ChunkingTranscriber`) already mitigates 30 s boundary drops, while `whisper-base.en` keeps download size (141 MiB vs. 460 MiB archive / ~900 MiB unpacked), peak RSS (374 MB CPU / 132 MB GPU host vs. 1.90 GB), and 68 s latency (4.09 s CPU / 1.00 s Vulkan GPU vs. 10.25 s CPU-only) far lower, with 0.0% 20 s WER (vs. 1.8%) and tied 11.3% 68 s WER. Reject switching the default to `parakeet-tdt-0.6b-v2` (Option B), keeping it as a one-line opt-in long-form transducer alternative (3.6% 68 s CER). | 2026-12-18 | [Contenders and trade-offs](#contenders-and-trade-offs), [Default-model contract](#default-model-contract-non-goals-and-what-done-looks-like) | Yes |

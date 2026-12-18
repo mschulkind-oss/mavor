@@ -146,6 +146,7 @@ Keep full after-stop v2 recognition when that context/quality trade is unwanted.
 | **The lightest thing that works** | `whisper-tiny.en` | 856 ms, 198 MB, and still fully punctuated and capitalised. |
 | **Languages other than English** | `parakeet-tdt-0.6b` | 25 languages, clean formatting. Costs 1.54 GB of RAM. |
 | **A non-English model that stays small** | `canary-180m` | English, Spanish, German, French in 460 MB, formatting as good as `whisper-base.en`. |
+| **Long-form technical or LLM-prompt dictation (opt-in)** | `parakeet-tdt-0.6b-v2` | Native window-free TDT decoding with no 30-second Whisper windows and lowest CER (3.6% on the 68 s fixture); CPU-only, 1.90 GB peak RSS. [Below](#parakeet-tdt-06b-v2-beside-the-v3-that-was-already-there). |
 | **Words appearing while you speak** | `whisper-base.en`, unchanged | The preview companion — `zipformer-streaming` by default — paints the overlay live; your typed text still comes from `model`. Costs 161 MB resident on top of it. [Below](#you-do-not-have-to-choose-the-preview-companion). |
 | **A natively streaming main model** | `nemotron-streaming-en-560ms` | Historical incremental benchmark: 1.8% word error rate, first token 433 ms, 964 MB. Default final execution remains `after-stop`; [opt-in modes](#opt-in-final-recognition-prototypes) are separate. |
 | **Maximum accuracy** | `whisper-base.en`, still | See below — the large models do not deliver this. |
@@ -526,6 +527,20 @@ see the [caveats](#what-these-numbers-do-and-do-not-tell-you).
 
 So: if you dictate only in English, v2 is the one of the pair worth a try; if
 you switch languages mid-sentence, v3 is the only one that can follow you.
+
+On the [68-second technical LLM-prompt fixture](./reports/model-benchmarks-llm-prompt-68s.md)
+(a **BUSY**-host cold-load floor that includes model load, not a release-to-final
+latency), `parakeet-tdt-0.6b-v2` delivers native window-free TDT decoding with
+zero dropped phrases, 11.3% WER, and the lowest CER in the run (3.6%). That
+comes at the cost of CPU-only execution, a 460 MiB archive (~900 MiB unpacked),
+1.90 GB peak RSS, and a 10.25 s busy-host cold wall — or 6.39–7.15 s warm
+after-stop in [paced observations](./reports/incremental-final-prototype.md).
+`whisper-base.en` remains the default because `advanced.chunking = "auto"`
+mitigates 30-second boundary drops while keeping download size (141 MiB),
+peak RSS (374 MB CPU / 132 MB GPU host), and 68 s latency (4.09 s CPU / 1.00 s
+Vulkan GPU) far lower. To opt in to `parakeet-tdt-0.6b-v2`, set
+`model = "parakeet-tdt-0.6b-v2"` in `~/.config/mavor/config.toml` and run
+`mavor setup`.
 
 ### The Nemotron models, and a new family in the listing
 
