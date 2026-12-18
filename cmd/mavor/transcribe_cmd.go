@@ -1,3 +1,5 @@
+// Architecture and invariants: docs/reference/batch-word-timestamp-cli.md
+
 package main
 
 import (

@@ -100,7 +100,7 @@ Two rules the harness enforces:
 | `mavor history [-n N] [--number] [--timestamps] [--json] [--null]` | Lists past transcripts, newest first. `mavor history --pick` runs a dmenu-compatible picker (`rofi -dmenu` default, `$MAVOR_PICKER` override) and copies the selection by index (`mavor history copy [index]` copies without a picker, defaulting to newest). |
 | `mavor models pull <name>` | Downloads a Whisper GGML or sherpa-onnx model into the cache. Catalog names always begin with their family (`whisper-base.en`, not `base.en`); old bare aliases were deleted. Disk filenames keep upstream names (`ggml-base.en.bin`), mapped solely by `speech.WhisperModelPath`. |
 | `mavor models list [--installed] [--verbose] [--json]` | Lists the model catalog with size, languages, streaming support, download status, and active marker. `--installed` filters to cached models; `--verbose` adds speed, vocabulary biasing, GPU support, and source URL; `--json` emits machine-readable catalog data (`--json` and `--verbose` are mutually exclusive). |
-| `mavor transcribe <audio> [flags]` | Transcribes a WAV file headlessly without starting or connecting to the daemon, Wayland, PipeWire, or `mavor history`. Supports `--model`, `--json`, `--word-timestamps` (requires `--json`), `--prompt`, `--hotwords`, `--server-url`, `--no-gpu`, `--threads`, and `--chunking`. |
+| `mavor transcribe <audio> [flags]` | Transcribes a WAV file headlessly without starting or connecting to the daemon, Wayland, PipeWire, or `mavor history`. Supports `--model`, `--json`, `--word-timestamps` (requires `--json`), `--prompt`, `--hotwords`, `--server-url`, `--no-gpu`, `--threads`, and `--chunking`. See [`batch-word-timestamp-cli.md`](./batch-word-timestamp-cli.md). |
 
 ## Justfile recipes
 

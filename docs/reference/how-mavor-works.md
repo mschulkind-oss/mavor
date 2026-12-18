@@ -58,6 +58,8 @@ in milliseconds with no compositor and no audio server.
 
 **Reads with:** [`incremental-final-transcription.md`](incremental-final-transcription.md)
 (live-final `streaming` and `segments` execution modes),
+[`batch-word-timestamp-cli.md`](batch-word-timestamp-cli.md)
+(headless `mavor transcribe` and `speech.WordTranscriber`),
 [`../user-guide.md`](../user-guide.md) (the same system from the
 outside), [`../research/`](../research/) (domain notes on whisper.cpp, Wayland
 input and audio capture that back these choices).
