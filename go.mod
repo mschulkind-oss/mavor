@@ -9,8 +9,8 @@ require (
 	github.com/k2-fsa/sherpa-onnx-go/v2 v2.0.3
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/image v0.48.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/image v0.49.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -19,5 +19,5 @@ require (
 	github.com/k2-fsa/sherpa-onnx-go-macos/v2 v2.0.3 // indirect
 	github.com/k2-fsa/sherpa-onnx-go-windows/v2 v2.0.3 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
