@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-17, verified against `508ccd9`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `d804588`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -26,10 +26,10 @@ reasoned from its watch-based design rather than measured in CI.
 longer hit this race. Users who opt into `paste-restore-previous` still do, and
 a lost race silently pastes stale text with no warning in the logs.
 
-**The shape.** An in-process `zwlr_data_control_manager_v1` source in
-`internal/wayland` serves the active transcript during `Emit`, turning `send`
-events into exact receipts on `PRIMARY` and `cancelled` events into immediate
-takeover detection on both buffers.
+**The shape.** Two fresh in-process `zwlr_data_control_source_v1` objects per
+`Emit` in `internal/wayland` (one for `CLIPBOARD`, one for `PRIMARY`) serve the
+active transcript, turning `send` events into exact receipts on `PRIMARY` and
+`cancelled` events into immediate takeover detection on both buffers.
 
 **Cost.** Adding data-control ownership extends `internal/wayland` to receive
 incoming `SCM_RIGHTS` file descriptors and adds compositor-level acceptance
@@ -147,7 +147,7 @@ settles, so each emission must settle its own baseline independently.
 If [OQ-PRS1](#OQ-PRS1) chooses in-process receipts (Option A or B), `output.Paste`
 replaces its foreground `wl-copy` holders during `Emit` across the built-in
 paste modes (`paste-leave-transcript`, `paste-restore-previous`, `paste-clear`)
-with an in-process `zwlr_data_control_manager_v1` source in `internal/wayland`.
+with in-process `zwlr_data_control_manager_v1` sources in `internal/wayland`.
 Custom `copy_command` paths are unchanged, and `wl-copy` stays in place for
 post-`Emit` persistence (restored prior text or a persisted transcript) so
 selections survive daemon exit.
@@ -161,29 +161,44 @@ selections survive daemon exit.
   `context_cancelled`) plus the active output mode, it decides the next action
   for each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`).
   No I/O or Wayland calls live here.
-- **Effectful shell.** `output.Paste` opens its own dedicated Wayland `Conn`
-  (binding only `wl_seat` and `zwlr_data_control_manager_v1` v2+, independent
-  of the overlay's `Display` and `zwlr_layer_shell_v1` so paste works with the
-  overlay disabled and never contends with the overlay render loop on
-  `Conn.Dispatch`). It advertises plain-text MIME types
-  (`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`),
-  extends `Conn.Dispatch` in [`conn.go`](../../internal/wayland/conn.go) to
-  queue incoming `SCM_RIGHTS` file descriptors in FIFO order and deliver them
-  to event handlers in decode order (closing any remainder on `Conn.Close`),
-  and hands each offered-MIME `send` fd to a bounded writer goroutine (default
-  `250 ms` write timeout) so a stalled reader never blocks the dispatch loop.
-  Each writer closes its fd and feeds `send_completed` (or a logged transfer
-  failure) to the pure machine. A `send` for an unoffered MIME type closes the
-  fd immediately without writing and does not emit `send_completed`.
+- **Effectful shell (connection and protocol).** `output.Paste` probes
+  `wl_seat` and `zwlr_data_control_manager_v1` v2+ once at startup (and in
+  `mavor doctor`) so missing protocols fail fast, then opens a fresh dedicated
+  Wayland `Conn` per `Emit` and closes it before returning. Opening per `Emit`
+  keeps paste independent of the overlay's `Display` and `zwlr_layer_shell_v1`
+  (so paste works with the overlay disabled and never contends with the overlay
+  render loop on `Conn.Dispatch`), avoids idle `data_offer` traffic and
+  compositor-restart reconnect state, and guarantees queued fds are closed when
+  `Emit` ends. Any `zwlr_data_control_device_v1.data_offer` received during
+  `Emit` is destroyed immediately (`zwlr_data_control_offer_v1.destroy`) because
+  prior snapshots stay on `wl-paste`.
+- **Effectful shell (`SCM_RIGHTS` and bounded writers).** `Conn.Dispatch` in
+  [`conn.go`](../../internal/wayland/conn.go) queues incoming `SCM_RIGHTS` file
+  descriptors in FIFO order and delivers them to event handlers in decode order
+  (closing any remainder on `Conn.Close`). If `ReadMsgUnix` reports
+  `MSG_CTRUNC`, the kernel dropped ancillary fds and the FIFO queue can no
+  longer align with events, so `Conn.Dispatch` fails and closes the connection
+  loudly rather than shifting descriptors onto later events. Each source
+  advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
+  `UTF8_STRING`, `STRING`, `TEXT`) and hands each offered-MIME `send` fd to a
+  bounded writer goroutine (default `250 ms` write timeout) so a stalled reader
+  never blocks the dispatch loop. Each writer closes its fd and feeds
+  `send_completed` (or a logged transfer failure) to the pure machine; a `send`
+  for an unoffered MIME type closes the fd immediately without writing and does
+  not emit `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
-- **One writer per phase and one dispatch reader.** During `Emit`, the
-  in-process data-control source is the single owner of `CLIPBOARD` and
-  `PRIMARY`, and a single dispatch loop owns reads on the paste connection.
-  Calling `set_selection` and `set_primary_selection` followed by a
-  `wl_display.sync` roundtrip proves registration synchronously — eliminating
-  subprocess exec latency and `wl-paste` polling on the front edge.
+- **Two single-use sources per `Emit` and one dispatch reader.** In
+  `wlr-data-control-unstable-v1`, reusing a `zwlr_data_control_source_v1` across
+  `set_selection` and `set_primary_selection` (or across dispatches) raises a
+  fatal `used_source` protocol error. Each `Emit` therefore allocates two fresh
+  sources — one for `CLIPBOARD` and one for `PRIMARY` — which also identifies
+  which buffer each `send` and `cancelled` event belongs to. A single dispatch
+  loop owns reads on the paste connection. Calling `set_selection` and
+  `set_primary_selection` followed by a `wl_display.sync` roundtrip proves
+  registration synchronously — eliminating subprocess exec latency and
+  `wl-paste` polling on the front edge.
 - **Destroyed-source tombstone until `wl_display.delete_id`.** When `mavor`
   destroys a `zwlr_data_control_source_v1`, the compositor may still have a
   `send` event (carrying an `SCM_RIGHTS` fd) in flight for that object ID.
@@ -198,22 +213,26 @@ selections survive daemon exit.
   | :--- | :--- | :--- |
   | `paste-restore-previous` (Option A) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | `350 ms` lease or `cancelled` (restores on lease expiry; `Emit` waits for both) |
   | `paste-restore-previous` (Option B) | First `send_completed`, `cancelled`, or `350 ms` ceiling (restores immediately) | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
-  | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
+  | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling (destroying the source clears `PRIMARY`) | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
   | `paste-clear` | First `send_completed`, `cancelled`, or `350 ms` ceiling | `350 ms` ceiling or `cancelled` so GUI readers keep the full window; destroying the source is the clear |
 
-- **Immediate takeover detection and clean handoff.** When any external client
-  copies during `Emit`, the compositor emits
-  `zwlr_data_control_source_v1.cancelled` for that buffer. The settlement
-  machine marks the buffer `taken_over` and cancels any pending restore, clear,
-  or leave write ([`output-modes.md`](./output-modes.md#principles) P5;
-  [`output-modes.md`](./output-modes.md#decision-ledger) D4), closing the
+- **Immediate takeover detection and non-blocking handoff.** When any external
+  client copies during `Emit`, the compositor emits
+  `zwlr_data_control_source_v1.cancelled` on that buffer's source. The
+  settlement machine marks the buffer `taken_over` and cancels any pending
+  restore, clear, or leave write ([`output-modes.md`](./output-modes.md#principles)
+  P5; [`output-modes.md`](./output-modes.md#decision-ledger) D4), closing the
   check-then-restore race window in the current polling driver. Before `mavor`
   runs its own `wl-copy` handoff (restore or `leave`), the shell drains any
-  in-flight `send` writes (bounded by the `250 ms` per-fd write timeout),
-  transitions the buffer to `cleaning_up`, and destroys the in-process source
-  first so `mavor`'s own replacement never registers as external takeover. Because
-  `send_completed` proves the in-process write finished, `RestoreDelay` is not
-  needed after a `PRIMARY` receipt.
+  in-flight `send` writes for that buffer (bounded by the `250 ms` per-fd write
+  timeout), transitions the buffer to `cleaning_up`, and destroys that buffer's
+  in-process source first so `mavor`'s own replacement never registers as
+  external takeover. Because draining in-flight writers proves every started
+  transfer finished, `RestoreDelay` is not needed on the in-process path. While
+  the other buffer's source is still active (for example, `CLIPBOARD` still in
+  its `350 ms` lease after `PRIMARY` settles early under Option A), launching
+  `wl-copy` must not block the `Conn.Dispatch` loop; `Emit` waits for both
+  buffers' cleanup writes to finish before returning.
 - **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
   on `PRIMARY` transitions it to `served` and starts cleanup; any additional
   `send` arriving before source destruction is served or closed cleanly without
@@ -247,7 +266,9 @@ selections survive daemon exit.
 | Risk | Mitigation |
 | :--- | :--- |
 | Late `send` event on a destroyed source leaves an orphaned `SCM_RIGHTS` fd in the FIFO queue and shifts later events | Keep a tombstone handler on destroyed source IDs until `wl_display.delete_id` arrives, popping and closing any late fd |
+| Kernel truncates ancillary data (`MSG_CTRUNC`), dropping one or more `SCM_RIGHTS` fds and desynchronizing the FIFO queue | Fail and close the paste connection loudly on `MSG_CTRUNC` rather than delivering mismatched fds to later events |
 | Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before `wl-copy` handoff |
+| Synchronous `wl-copy` restoration on `PRIMARY` blocks `Conn.Dispatch` while `CLIPBOARD` is still within its `350 ms` lease | Run per-buffer `wl-copy` handoff off the dispatch loop while any source remains active, joining cleanup before `Emit` returns |
 | Compositor advertises `zwlr_data_control_manager_v1` v1 without `set_primary_selection` | Require v2+ during binding and fail loudly at startup and in `mavor doctor` rather than sending an invalid opcode |
 | Late `CLIPBOARD` reader past `350 ms` under Option A still reads restored text | Log every `CLIPBOARD` `send` with MIME type and elapsed time so future changes rest on measured readers |
 
@@ -274,11 +295,12 @@ selections survive daemon exit.
 - An external copy during `Emit` triggers `cancelled` and cancels pending
   cleanup for that buffer without a polling gap, while `mavor`'s own `wl-copy`
   handoff (restore or `leave`) is never misclassified as external takeover.
-- Headless Sway integration tests cover immediate `PRIMARY` receipt restore,
-  unread-buffer ceiling expiry, `cancelled` takeover suppression, clean
-  `wl-copy` handoff, paste with the overlay disabled, and `CLIPBOARD` `send`
-  MIME-type logging; `internal/wayland` unit tests cover FIFO `SCM_RIGHTS`
-  delivery and destroyed-source tombstone fd draining.
+- Headless Sway integration tests cover immediate `PRIMARY` receipt restore
+  while `CLIPBOARD` continues serving its lease, unread-buffer ceiling expiry,
+  `cancelled` takeover suppression, clean `wl-copy` handoff, paste with the
+  overlay disabled, and `CLIPBOARD` `send` MIME-type logging; `internal/wayland`
+  unit tests cover FIFO `SCM_RIGHTS` delivery, `MSG_CTRUNC` fail-loud handling,
+  and destroyed-source tombstone fd draining.
 
 ## Open Questions
 
