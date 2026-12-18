@@ -1,10 +1,10 @@
 ---
 title: "Active-application output routing is an explicit opt-in layer over output.mode"
 author: "Matthew Schulkind"
-date: 2026-12-17
+date: 2026-12-18
 status: accepted
 stage: DECIDED
-next: "Write the companion implementation plan when active-application routing is prioritized off the deferred list"
+next: "Execute companion implementation plan active-application-output-routing-plan.md (starting with Task s1)"
 tags: [design, output, sway, wayland, ipc, routing]
 summary: "Settled design for opt-in, per-application output routing via direct Sway IPC ($SWAYSOCK) layered over the six shipped output.mode outcomes."
 vantage:
@@ -13,7 +13,7 @@ vantage:
 
 # Active-application output routing is an explicit opt-in layer over `output.mode`
 
-**Status:** 2026-12-17. Nothing built; source audited against `1a95d38`. Deferred on [`roadmap.md`](../roadmap.md) while universal dual-buffer paste covers common terminal and GUI targets.
+**Status:** 2026-12-18. Nothing built; source audited against `7abac2f`. Companion implementation plan completed; deferred on [`roadmap.md`](../roadmap.md) while universal dual-buffer paste covers common terminal and GUI targets.
 
 > **In short.** Universal dual-buffer `Shift+Insert` stays the unconditional default for every window; per-application routing lands as an opt-in, ordered `[[output.rules]]` override table backed by direct Sway IPC (`$SWAYSOCK`), with zero built-in heuristics and zero IPC calls when unconfigured.
 
@@ -27,7 +27,7 @@ vantage:
 
 **Needs your ruling:** None (designer decisions recorded in [Decision Ledger](#decision-ledger); owner may overturn).
 
-**Reads with:** [`output-modes.md`](./output-modes.md) (the six shipped `[output] mode` outcomes and principles), [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md) (current dual-buffer paste and Timed Lease architecture), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (separate design for Sway context extraction during recording), [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon serialization and seams).
+**Reads with:** [`active-application-output-routing-plan.md`](./active-application-output-routing-plan.md) (completed companion implementation plan, ready for build), [`output-modes.md`](./output-modes.md) (the six shipped `[output] mode` outcomes and principles), [`paste-based-output-dispatch.md`](../reference/paste-based-output-dispatch.md) (current dual-buffer paste and Timed Lease architecture), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (separate design for Sway context extraction during recording), [`how-mavor-works.md`](../reference/how-mavor-works.md) (daemon serialization and seams).
 
 ---
 

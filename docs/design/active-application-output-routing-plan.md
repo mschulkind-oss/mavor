@@ -9,7 +9,7 @@ next: "Implement Task s1 ([[output.rules]] config schema and shared paste-chord 
 
 # Plan: Active-application output routing (`[[output.rules]]`)
 
-**Status:** 2026-12-18. Completed against the tree, written against `c6c1585`.
+**Status:** 2026-12-18. Completed against the tree, written against `7abac2f`.
 **Design:** [`active-application-output-routing.md`](active-application-output-routing.md).
 
 **Precedence:**
@@ -80,7 +80,7 @@ next: "Implement Task s1 ([[output.rules]] config schema and shared paste-chord 
   - `paste_chord` is rejected when the rule's effective mode is not paste-delivered; `typing_delay_ms` must be `>= 1` and is rejected when the rule's effective mode is not typing-delivered.
   - `clipboard_backend = "x11"` rejects any rule whose effective mode is not `copy-only`.
   - Legacy deleted keys (`driver`, `clipboard`, `restore_selection`) remain unknown and are not revived.
-- **Preconditions:** clean worktree on `c6c1585`; stop and report on non-cosmetic drift.
+- **Preconditions:** clean worktree on `7abac2f`; stop and report on non-cosmetic drift.
 - **Tests first:** add `TestOutputRulesLoadAndValidation` in `internal/config/config_test.go`:
 
 ```go
