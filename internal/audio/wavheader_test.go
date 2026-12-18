@@ -180,3 +180,111 @@ func TestReadChunkStartsAtTheSamplesNotAtByte44(t *testing.T) {
 		}
 	}
 }
+
+func buildCustomWAV(t *testing.T, audioFormat, channels uint16, sampleRate uint32, bitsPerSample uint16, dataBytes []byte, extra ...struct {
+	id   string
+	body []byte
+}) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	body.WriteString("WAVE")
+
+	byteRate := sampleRate * uint32(channels) * uint32(bitsPerSample/8)
+	blockAlign := channels * (bitsPerSample / 8)
+
+	fmtChunk := make([]byte, 16)
+	binary.LittleEndian.PutUint16(fmtChunk[0:], audioFormat)
+	binary.LittleEndian.PutUint16(fmtChunk[2:], channels)
+	binary.LittleEndian.PutUint32(fmtChunk[4:], sampleRate)
+	binary.LittleEndian.PutUint32(fmtChunk[8:], byteRate)
+	binary.LittleEndian.PutUint16(fmtChunk[12:], blockAlign)
+	binary.LittleEndian.PutUint16(fmtChunk[14:], bitsPerSample)
+	writeChunk(&body, "fmt ", fmtChunk)
+
+	for _, e := range extra {
+		writeChunk(&body, e.id, e.body)
+	}
+
+	writeChunk(&body, "data", dataBytes)
+
+	var out bytes.Buffer
+	out.WriteString("RIFF")
+	_ = binary.Write(&out, binary.LittleEndian, uint32(body.Len()))
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+func TestInspectWAV(t *testing.T) {
+	listChunk := struct {
+		id   string
+		body []byte
+	}{"LIST", []byte("INFOISFT\x0e\x00\x00\x00Lavf62.3.100\x00")}
+
+	tests := []struct {
+		name       string
+		raw        []byte
+		wantFormat uint16
+		wantChans  uint16
+		wantRate   uint32
+		wantBits   uint16
+		wantBytes  int64
+		wantDurMS  int64
+		wantErr    bool
+	}{
+		{
+			name:       "16-bit mono PCM 16kHz 1s",
+			raw:        buildCustomWAV(t, 1, 1, 16000, 16, make([]byte, 16000*2)),
+			wantFormat: 1, wantChans: 1, wantRate: 16000, wantBits: 16, wantBytes: 32000, wantDurMS: 1000,
+		},
+		{
+			name:       "24-bit stereo PCM 48kHz 0.5s with LIST/INFO",
+			raw:        buildCustomWAV(t, 1, 2, 48000, 24, make([]byte, 48000*2*3/2), listChunk),
+			wantFormat: 1, wantChans: 2, wantRate: 48000, wantBits: 24, wantBytes: 144000, wantDurMS: 500,
+		},
+		{
+			name:       "32-bit mono PCM 44.1kHz 0.5s",
+			raw:        buildCustomWAV(t, 1, 1, 44100, 32, make([]byte, 44100*4/2)),
+			wantFormat: 1, wantChans: 1, wantRate: 44100, wantBits: 32, wantBytes: 88200, wantDurMS: 500,
+		},
+		{
+			name:       "32-bit IEEE float stereo 48kHz 0.25s with LIST/INFO",
+			raw:        buildCustomWAV(t, 3, 2, 48000, 32, make([]byte, 48000*2*4/4), listChunk),
+			wantFormat: 3, wantChans: 2, wantRate: 48000, wantBits: 32, wantBytes: 96000, wantDurMS: 250,
+		},
+		{
+			name:       "zero-length data chunk",
+			raw:        buildCustomWAV(t, 1, 1, 16000, 16, nil),
+			wantFormat: 1, wantChans: 1, wantRate: 16000, wantBits: 16, wantBytes: 0, wantDurMS: 0,
+		},
+		{
+			name:    "non-WAV input",
+			raw:     []byte("fLaC\x00\x00\x00\x22not a wav"),
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "test.wav")
+			if err := os.WriteFile(p, tc.raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := InspectWAV(p)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("InspectWAV: %v", err)
+			}
+			if got.AudioFormat != tc.wantFormat || got.Channels != tc.wantChans || got.SampleRate != tc.wantRate || got.BitsPerSample != tc.wantBits || got.DataBytes != tc.wantBytes {
+				t.Fatalf("got %+v, want format=%d chans=%d rate=%d bits=%d bytes=%d", got, tc.wantFormat, tc.wantChans, tc.wantRate, tc.wantBits, tc.wantBytes)
+			}
+			if got.Duration.Milliseconds() != tc.wantDurMS {
+				t.Fatalf("duration = %v, want %dms", got.Duration, tc.wantDurMS)
+			}
+		})
+	}
+}

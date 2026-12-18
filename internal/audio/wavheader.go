@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
+	"time"
 )
 
 // A WAV header is not 44 bytes.
@@ -56,4 +58,88 @@ func WAVDataOffset(r io.ReaderAt) (int64, error) {
 		pos += 8 + size + (size & 1)
 	}
 	return 0, fmt.Errorf("audio: no data chunk within %d bytes", wavHeaderScanLimit)
+}
+
+// WAVInfo describes the format and duration of a RIFF/WAVE file.
+type WAVInfo struct {
+	AudioFormat   uint16
+	Channels      uint16
+	SampleRate    uint32
+	BitsPerSample uint16
+	DataOffset    int64
+	DataBytes     int64
+	Duration      time.Duration
+}
+
+// InspectWAV parses the RIFF/WAVE fmt and data chunks of path without loading
+// audio samples into memory.
+func InspectWAV(path string) (WAVInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return WAVInfo{}, fmt.Errorf("audio: open %s: %w", path, err)
+	}
+	defer f.Close()
+
+	var riff [12]byte
+	if _, err := f.ReadAt(riff[:], 0); err != nil {
+		return WAVInfo{}, fmt.Errorf("audio: read RIFF header: %w", err)
+	}
+	if string(riff[0:4]) != "RIFF" || string(riff[8:12]) != "WAVE" {
+		return WAVInfo{}, fmt.Errorf("audio: %s is not a RIFF/WAVE file", path)
+	}
+
+	var info WAVInfo
+	var haveFmt, haveData bool
+	pos := int64(12)
+	var hdr [8]byte
+
+	for pos < wavHeaderScanLimit {
+		if _, err := f.ReadAt(hdr[:], pos); err != nil {
+			return WAVInfo{}, fmt.Errorf("audio: incomplete WAV chunks in %s: %w", path, err)
+		}
+		id := string(hdr[0:4])
+		size := int64(binary.LittleEndian.Uint32(hdr[4:8]))
+
+		switch id {
+		case "fmt ":
+			if size < 16 {
+				return WAVInfo{}, fmt.Errorf("audio: invalid fmt chunk size %d in %s", size, path)
+			}
+			var fmtBuf [16]byte
+			if _, err := f.ReadAt(fmtBuf[:], pos+8); err != nil {
+				return WAVInfo{}, fmt.Errorf("audio: read fmt chunk in %s: %w", path, err)
+			}
+			info.AudioFormat = binary.LittleEndian.Uint16(fmtBuf[0:2])
+			info.Channels = binary.LittleEndian.Uint16(fmtBuf[2:4])
+			info.SampleRate = binary.LittleEndian.Uint32(fmtBuf[4:8])
+			info.BitsPerSample = binary.LittleEndian.Uint16(fmtBuf[14:16])
+			if info.Channels == 0 || info.SampleRate == 0 || info.BitsPerSample == 0 || info.BitsPerSample%8 != 0 {
+				return WAVInfo{}, fmt.Errorf("audio: invalid WAV format parameters in %s", path)
+			}
+			haveFmt = true
+		case "data":
+			info.DataOffset = pos + 8
+			info.DataBytes = size
+			haveData = true
+		}
+
+		if haveFmt && haveData {
+			break
+		}
+		pos += 8 + size + (size & 1)
+	}
+
+	if !haveFmt {
+		return WAVInfo{}, fmt.Errorf("audio: no fmt chunk found in %s", path)
+	}
+	if !haveData {
+		return WAVInfo{}, fmt.Errorf("audio: no data chunk found in %s", path)
+	}
+
+	if info.DataBytes > 0 {
+		bytesPerFrame := int64(info.Channels) * int64(info.BitsPerSample/8)
+		seconds := float64(info.DataBytes) / float64(int64(info.SampleRate)*bytesPerFrame)
+		info.Duration = time.Duration(seconds * float64(time.Second))
+	}
+	return info, nil
 }
