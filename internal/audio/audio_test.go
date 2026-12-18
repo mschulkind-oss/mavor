@@ -2,6 +2,7 @@ package audio
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,44 @@ import (
 	"testing"
 	"time"
 )
+
+const fakeParecWAVPayload = "RIFF....WAVEfmt fakebody"
+
+// setFakeParecCommand configures r with a deterministic fake parec command and
+// returns a wait function that blocks until the fake has installed its SIGINT
+// trap and written the WAV payload to disk.
+func setFakeParecCommand(t *testing.T, r *ParecRecorder) func() {
+	t.Helper()
+	outCh := make(chan string, 1)
+	r.SetCommand(func(out string) *exec.Cmd {
+		select {
+		case outCh <- out:
+		default:
+		}
+		// Install trap before writing the payload so observing the payload on
+		// disk guarantees SIGINT will be handled cleanly.
+		return exec.Command("sh", "-c",
+			`trap 'exit 0' INT; printf "`+fakeParecWAVPayload+`" > "$1"; while :; do sleep 1; done`,
+			"sh", out)
+	})
+	return func() {
+		t.Helper()
+		var out string
+		select {
+		case out = <-outCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for fake parec command invocation")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if info, err := os.Stat(out); err == nil && info.Size() >= int64(len(fakeParecWAVPayload)) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for fake parec to write %q", out)
+	}
+}
 
 func TestMockRecorderRoundTrip(t *testing.T) {
 	wav := filepath.Join(t.TempDir(), "fixture.wav")
@@ -46,23 +85,12 @@ func TestMockRecorderStopWithoutStartFails(t *testing.T) {
 func TestParecRecorderWritesWAV(t *testing.T) {
 	dir := t.TempDir()
 	r := NewParecRecorder(dir)
-	// Fake parec: write a fixed payload, ignore SIGINT, sleep until killed by
-	// shell exit. The trap is what makes the test deterministic — without it
-	// SIGINT can race past the printf and leave an empty file.
-	r.SetCommand(func(out string) *exec.Cmd {
-		// Mimic real parec: write a header immediately, then loop until
-		// SIGINT, which we trap to exit cleanly with the WAV intact.
-		return exec.Command("sh", "-c",
-			`trap 'exit 0' INT; printf "RIFF....WAVEfmt fakebody" > "$1"; while :; do sleep 1; done`,
-			"sh", out)
-	})
+	waitReady := setFakeParecCommand(t, r)
 
 	if err := r.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	// Give the fake a moment to run printf before we send SIGINT (which the
-	// trap will absorb, but Stop still sends it).
-	time.Sleep(50 * time.Millisecond)
+	waitReady()
 
 	wav, err := r.Stop()
 	if err != nil {
@@ -225,17 +253,13 @@ func TestParecRecorderUnexpectedExitNotifiesImmediately(t *testing.T) {
 
 func TestParecRecorderNormalStopDoesNotFireUnexpectedExit(t *testing.T) {
 	r := NewParecRecorder(t.TempDir())
-	r.SetCommand(func(out string) *exec.Cmd {
-		return exec.Command("sh", "-c",
-			`trap 'exit 0' INT; printf "RIFF....WAVEfmt fakebody" > "$1"; while :; do sleep 1; done`,
-			"sh", out)
-	})
+	waitReady := setFakeParecCommand(t, r)
 
 	if err := r.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	exitCh := r.UnexpectedExit()
-	time.Sleep(50 * time.Millisecond)
+	waitReady()
 
 	if _, err := r.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -267,17 +291,13 @@ func TestParecRecorderDirSelector(t *testing.T) {
 		}
 		return "", errors.New("all disks full")
 	})
-	r.SetCommand(func(out string) *exec.Cmd {
-		return exec.Command("sh", "-c",
-			`trap 'exit 0' INT; printf "RIFF....WAVEfmt fakebody" > "$1"; while :; do sleep 1; done`,
-			"sh", out)
-	})
+	waitReady := setFakeParecCommand(t, r)
 
 	for i, wantDir := range []string{dir1, dir2} {
 		if err := r.Start(t.Context()); err != nil {
 			t.Fatalf("Start #%d: %v", i+1, err)
 		}
-		time.Sleep(50 * time.Millisecond)
+		waitReady()
 		wav, err := r.Stop()
 		if err != nil {
 			t.Fatalf("Stop #%d: %v", i+1, err)
