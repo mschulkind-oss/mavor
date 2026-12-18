@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `95f4a95`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `2bea90d`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -161,7 +161,11 @@ selections survive daemon exit.
   `cleanup_completed(buffer)`, `deadline_expired`, `device_failed`,
   `context_cancelled`) plus the active output mode and prior-snapshot status, it
   decides the next action for each buffer (`wait`, `restore`, `clear`, `leave`,
-  `skip_restore`, or `cancel_cleanup`). No I/O or Wayland calls live here.
+  `skip_restore`, or `cancel_cleanup`). Reaching `served` or `timed_out`
+  transitions immediately into `cleaning_up` with the mode's cleanup action;
+  `cancelled` arriving in `cleaning_up` or `settled` is ignored, and `settled`
+  is absorbing so no later event can re-trigger cleanup or `cancel_cleanup`. No
+  I/O or Wayland calls live here.
 - **Per-`Emit` Wayland connection.** For the built-in Wayland paste path (not
   custom `copy_command`), `output.Paste` probes `wl_seat` and
   `zwlr_data_control_manager_v1` v2+ once at startup and in `mavor doctor`
@@ -229,9 +233,10 @@ selections survive daemon exit.
     sources until both reach `settled`, and returns `nil`; if only one buffer
     was taken over, the other still serves the transcript and `wtype` runs
     normally.
-  - If registration times out or fails, `Emit` skips injecting the chord, runs
-    bounded cleanup for non-taken-over buffers, closes the connection, and
-    returns the error.
+  - If registration times out or fails, `Emit` skips injecting the chord, waits
+    for any buffer already draining `taken_over` to reach `settled`, runs
+    bounded cleanup for still-active (`unregistered`/`owned`) buffers, closes
+    the connection, and returns the error.
 - **Dedicated reader goroutine and async `wtype`.** Once the data device is
   bound, a single dedicated reader goroutine owns all `Conn.Dispatch()` reads
   and forwards protocol events (`registered` from `wl_display.sync`,
@@ -337,34 +342,41 @@ selections survive daemon exit.
   (zero-byte snapshot clears; unreadable snapshot skips restoration and logs).
 - **Chord injection failure.** If `wtype` fails to inject the paste chord,
   `Emit` logs the error, skips waiting for a receipt that will never arrive,
-  waits for any buffer already in `cleaning_up` (never double-restoring it),
-  runs immediate per-buffer cleanup for remaining non-taken-over buffers
-  (including leaving the transcript on `CLIPBOARD` in `paste-leave-transcript`
-  or Option B so the user can still paste manually), and returns the `wtype`
-  error (joined with any cleanup error).
+  waits for any buffer already in `cleaning_up` or draining `taken_over` to
+  reach `settled` (never re-running cleanup for `cleaning_up`, `taken_over`, or
+  `settled` buffers), runs immediate per-buffer cleanup for still-active
+  (`owned`) buffers (including leaving the transcript on `CLIPBOARD` in
+  `paste-leave-transcript` or Option B so the user can still paste manually),
+  and returns the `wtype` error (joined with any cleanup error).
 - **Missing protocol, connect failure, `finished`, or mid-`Emit` socket error.**
   `set_primary_selection` requires `zwlr_data_control_manager_v1` version 2 or
   later (version 1 covers `CLIPBOARD` only).
   - If the compositor omits `wl_seat` or `zwlr_data_control_manager_v1` v2+,
     initialization fails loudly and `mavor doctor` reports it; there is no
     silent fallback to an unlogged timed guess.
-  - If a per-`Emit` connect or bind fails before selections are set, `Emit`
-    returns the error without falling back to `wl-copy` holders and skips
-    restoration because no selection was overwritten.
+  - If a per-`Emit` connect, bind, or context cancellation occurs before
+    selections are set, `Emit` returns the error without falling back to
+    `wl-copy` holders and skips restoration because no selection was
+    overwritten.
   - If the compositor sends `zwlr_data_control_device_v1.finished` (seat removed
     or access revoked) or the reader goroutine reports a socket/protocol error
     mid-`Emit` (such as `MSG_CTRUNC`, an empty fd queue on `send`,
     `wl_display.error`, or compositor disconnect), the shell cancels any
-    in-flight `wtype` goroutine, destroys the device if still open, aborts
-    waiting on active sources, runs bounded cleanup for non-taken-over buffers,
-    and returns the error joined with any cleanup error.
+    in-flight `wtype` goroutine, destroys the device if the socket is still live
+    (or closes `Conn` on a dead socket), aborts waiting on active sources, waits
+    for any buffer already in `cleaning_up` or draining `taken_over` to reach
+    `settled` (never double-restoring it), runs bounded cleanup for still-active
+    (`unregistered`/`owned`) buffers whose selection was set, and returns the
+    error joined with any cleanup error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
-  destroys still-active sources immediately, waits for any in-flight `send`
-  writers (bounded by their `250 ms` write deadline) and any buffer already in
-  `cleaning_up` (never double-restoring it), and runs bounded cleanup
-  (`ClipboardLaunchTimeout = 3 s` per buffer) for remaining non-taken-over
-  buffers before `Emit` returns.
+  after selections are set destroys still-active sources immediately, waits for
+  any in-flight `send` writers (bounded by their `250 ms` write deadline) and
+  any buffer already in `cleaning_up` or draining `taken_over` to reach
+  `settled` (never re-running cleanup for `cleaning_up`, `taken_over`, or
+  `settled` buffers), and runs bounded cleanup
+  (`ClipboardLaunchTimeout = 3 s` per buffer) for still-active
+  (`unregistered`/`owned`) buffers before `Emit` returns.
 
 ### Risks
 
