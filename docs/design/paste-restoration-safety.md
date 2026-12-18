@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `d804588`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `11f09fe`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -161,17 +161,19 @@ selections survive daemon exit.
   `context_cancelled`) plus the active output mode, it decides the next action
   for each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`).
   No I/O or Wayland calls live here.
-- **Effectful shell (connection and protocol).** `output.Paste` probes
-  `wl_seat` and `zwlr_data_control_manager_v1` v2+ once at startup (and in
-  `mavor doctor`) so missing protocols fail fast, then opens a fresh dedicated
-  Wayland `Conn` per `Emit` and closes it before returning. Opening per `Emit`
-  keeps paste independent of the overlay's `Display` and `zwlr_layer_shell_v1`
-  (so paste works with the overlay disabled and never contends with the overlay
-  render loop on `Conn.Dispatch`), avoids idle `data_offer` traffic and
-  compositor-restart reconnect state, and guarantees queued fds are closed when
-  `Emit` ends. Any `zwlr_data_control_device_v1.data_offer` received during
-  `Emit` is destroyed immediately (`zwlr_data_control_offer_v1.destroy`) because
-  prior snapshots stay on `wl-paste`.
+- **Effectful shell (connection and protocol).** For the built-in Wayland paste
+  path (not custom `copy_command`), `output.Paste` probes `wl_seat` and
+  `zwlr_data_control_manager_v1` v2+ once at startup (and in `mavor doctor`,
+  retiring the obsolete `wl-copy --paste-once` check) so missing protocols fail
+  fast, then opens a fresh dedicated Wayland `Conn` per `Emit` and closes it
+  before returning. Opening per `Emit` keeps paste independent of the overlay's
+  `Display` and `zwlr_layer_shell_v1` (so paste works with the overlay disabled
+  and never contends with the overlay render loop on `Conn.Dispatch`), avoids
+  idle `data_offer` traffic and compositor-restart reconnect state, and
+  guarantees queued fds are closed when `Emit` ends. Any
+  `zwlr_data_control_device_v1.data_offer` received during `Emit` is destroyed
+  immediately (`zwlr_data_control_offer_v1.destroy`) because prior snapshots
+  stay on `wl-paste`.
 - **Effectful shell (`SCM_RIGHTS` and bounded writers).** `Conn.Dispatch` in
   [`conn.go`](../../internal/wayland/conn.go) queues incoming `SCM_RIGHTS` file
   descriptors in FIFO order and delivers them to event handlers in decode order
@@ -181,11 +183,11 @@ selections survive daemon exit.
   loudly rather than shifting descriptors onto later events. Each source
   advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
   `UTF8_STRING`, `STRING`, `TEXT`) and hands each offered-MIME `send` fd to a
-  bounded writer goroutine (default `250 ms` write timeout) so a stalled reader
-  never blocks the dispatch loop. Each writer closes its fd and feeds
-  `send_completed` (or a logged transfer failure) to the pure machine; a `send`
-  for an unoffered MIME type closes the fd immediately without writing and does
-  not emit `send_completed`.
+  bounded writer goroutine (setting the fd non-blocking so the default `250 ms`
+  write deadline is enforced by the runtime poller rather than blocking an OS
+  thread). Each writer closes its fd and feeds `send_completed` (or a logged
+  transfer failure) to the pure machine; a `send` for an unoffered MIME type
+  closes the fd immediately without writing and does not emit `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
@@ -250,12 +252,17 @@ selections survive daemon exit.
 - **Chord injection failure.** If `wtype` fails to inject the paste chord,
   `Emit` logs the error, skips waiting for a receipt that will never arrive,
   and runs immediate per-buffer cleanup for non-taken-over buffers.
-- **Missing protocol or version.** `set_primary_selection` requires
-  `zwlr_data_control_manager_v1` version 2 or later (version 1 covers
+- **Missing protocol, connect failure, or `finished`.** `set_primary_selection`
+  requires `zwlr_data_control_manager_v1` version 2 or later (version 1 covers
   `CLIPBOARD` only). If the compositor omits `wl_seat` or
   `zwlr_data_control_manager_v1` v2+, initialization fails loudly and
   `mavor doctor` reports it; there is no silent fallback to an unlogged timed
-  guess.
+  guess. If a per-`Emit` connect or bind fails before selections are set, `Emit`
+  returns the error without falling back to `wl-copy` holders and skips
+  restoration because no selection was overwritten. If the compositor sends
+  `zwlr_data_control_device_v1.finished` mid-`Emit` (seat removed or access
+  revoked), the shell destroys the device, aborts waiting on active sources,
+  runs bounded cleanup for non-taken-over buffers, and returns an error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
   destroys the active sources immediately and runs bounded cleanup
