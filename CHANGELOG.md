@@ -6,9 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+This release adds headless batch word-timestamp transcription, opt-in active-window output routing, automated CrispASR and pinned Vulkan `whisper.cpp` setup, and the exact-commit pre-tag release gate.
+
+### Added
+
+**Headless batch transcription with word-level timestamps.** Added `mavor transcribe` and `WordTranscriber` across `whisper-cli`, `whisper-server`, `sherpa-onnx`, and chunked recordings for batch subtitling and alignment workflows.
+
+**Opt-in active-window output routing.** Added `[[output.rules]]` with Sway/wlroots window-tree matching so `mavor` can pick `type`, `paste`, or `copy` per focused application.
+
+**Automated CrispASR and pinned Vulkan `whisper.cpp` setup.** `mavor setup` and `mavor doctor --fix` now auto-install pinned CrispASR (`v0.8.57`) and build pinned static Vulkan `whisper.cpp` (`v1.9.2`) into `$XDG_DATA_HOME/mavor/` with upfront prerequisite checks and `~/.local/bin` symlinks (no `sudo cp`).
+
+**Good-citizen CLI hygiene and model catalog updates.** Added `mavor paths --json`, `mavor gc` cache caps, and `__schema` discovery; added `parakeet-tdt-0.6b-v2` as an opt-in long-form transducer; and populated measured RTF values in `mavor models list --verbose`.
+
+**Exact-commit pre-tag release gate.** Added `CHANGELOG.md` validation, `tools/release-gate`, `.github/workflows/release-request.yml`, and `just release` to verify clean CI proof before tagging.
+
 ### Fixed
 
 **Shield `wl-copy` from a full `/tmp` and surface output errors.** Clipboard output no longer fails silently when `/tmp` is full, and output dispatch errors reach the caller.
+
+**Label binary file sizes accurately.** Updated size formatting in `cmd/mavor` to report `B`, `KiB`, `MiB`, and `GiB` rather than labeling MiB as `MB`.
 
 ## [0.6.0] - 2026-12-11
 
