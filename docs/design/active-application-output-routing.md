@@ -3,8 +3,8 @@ title: "Active-application output routing is an explicit opt-in layer over outpu
 author: "Matthew Schulkind"
 date: 2026-12-18
 status: accepted
-stage: DECIDED
-next: "Execute companion implementation plan active-application-output-routing-plan.md (starting with Task s1)"
+stage: BUILT
+next: "Retained as the decision record; paste-based-output-dispatch.md and how-mavor-works.md carry current behavior"
 tags: [design, output, sway, wayland, ipc, routing]
 summary: "Settled design for opt-in, per-application output routing via direct Sway IPC ($SWAYSOCK) layered over the six shipped output.mode outcomes."
 vantage:
@@ -13,7 +13,7 @@ vantage:
 
 # Active-application output routing is an explicit opt-in layer over `output.mode`
 
-**Status:** 2026-12-18. Nothing built; source audited against `7abac2f`. Companion implementation plan completed; deferred on [`roadmap.md`](../roadmap.md) while universal dual-buffer paste covers common terminal and GUI targets.
+**Status:** 2026-12-18. Built and verified across `internal/config`, `internal/output`, `cmd/mavor`, and the headless Sway integration suite (`test/integration/routing_test.go`); retired from [`roadmap.md`](../roadmap.md).
 
 > **In short.** Universal dual-buffer `Shift+Insert` stays the unconditional default for every window; per-application routing lands as an opt-in, ordered `[[output.rules]]` override table backed by direct Sway IPC (`$SWAYSOCK`), with zero built-in heuristics and zero IPC calls when unconfigured.
 
@@ -205,8 +205,8 @@ Additional validation rules enforced at `config.Load` / `ValidateMode` (daemon s
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| OQ-ROUT1 | Reject built-in modal-editor title heuristics and built-in routing presets; provide explicit opt-in `[[output.rules]]` with case-insensitive wildcard `app_id`, `class`, and `title` matchers _(designer decision; owner may overturn)_. | 2026-12-17 | [Why universal paste is enough by default](#why-universal-paste-is-enough-by-default--and-where-it-stops) | No |
-| OQ-ROUT2 | Implement Sway IPC (`$SWAYSOCK`) directly in v1 behind a `WindowInspector` interface; defer Hyprland (`$HYPRLAND_INSTANCE_SIGNATURE`) to a follow-up adapter _(designer decision; owner may overturn)_. | 2026-12-17 | [Pure decision core and effectful shell](#pure-decision-core-and-effectful-shell) | No |
-| D1 | Use ordered TOML `[[output.rules]]` (first match wins) layering over the six shipped `[output] mode` outcomes, with zero IPC calls when empty _(designer decision; owner may overturn)_. | 2026-12-17 | [Configuration schema and validation](#configuration-schema-and-validation) | No |
-| D2 | Inspect the focused window synchronously inside serialized `Emit` (50 ms timeout, 4 MiB cap), degrading to top-level `[output]` with a `WARN` log on IPC failure _(designer decision; owner may overturn)_. | 2026-12-17 | [Failure modes, degenerate inputs, and forbidden behavior](#failure-modes-degenerate-inputs-and-forbidden-behavior) | No |
-| D3 | Dial `$SWAYSOCK` directly via i3/Sway binary IPC framing instead of spawning `swaymsg`; omit Kitty remote-control socket transport _(designer decision; owner may overturn)_. | 2026-12-17 | [Pure decision core and effectful shell](#pure-decision-core-and-effectful-shell) | No |
+| OQ-ROUT1 | Reject built-in modal-editor title heuristics and built-in routing presets; provide explicit opt-in `[[output.rules]]` with case-insensitive wildcard `app_id`, `class`, and `title` matchers _(designer decision; owner may overturn)_. | 2026-12-17 | [Why universal paste is enough by default](#why-universal-paste-is-enough-by-default--and-where-it-stops) | Yes |
+| OQ-ROUT2 | Implement Sway IPC (`$SWAYSOCK`) directly in v1 behind a `WindowInspector` interface; defer Hyprland (`$HYPRLAND_INSTANCE_SIGNATURE`) to a follow-up adapter _(designer decision; owner may overturn)_. | 2026-12-17 | [Pure decision core and effectful shell](#pure-decision-core-and-effectful-shell) | Yes |
+| D1 | Use ordered TOML `[[output.rules]]` (first match wins) layering over the six shipped `[output] mode` outcomes, with zero IPC calls when empty _(designer decision; owner may overturn)_. | 2026-12-17 | [Configuration schema and validation](#configuration-schema-and-validation) | Yes |
+| D2 | Inspect the focused window synchronously inside serialized `Emit` (50 ms timeout, 4 MiB cap), degrading to top-level `[output]` with a `WARN` log on IPC failure _(designer decision; owner may overturn)_. | 2026-12-17 | [Failure modes, degenerate inputs, and forbidden behavior](#failure-modes-degenerate-inputs-and-forbidden-behavior) | Yes |
+| D3 | Dial `$SWAYSOCK` directly via i3/Sway binary IPC framing instead of spawning `swaymsg`; omit Kitty remote-control socket transport _(designer decision; owner may overturn)_. | 2026-12-17 | [Pure decision core and effectful shell](#pure-decision-core-and-effectful-shell) | Yes |

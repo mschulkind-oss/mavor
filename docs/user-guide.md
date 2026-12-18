@@ -703,7 +703,37 @@ source or configuration does not move an already recovered CPU child back to GPU
 `--log-file` flag overrides it for one run), and `socket` is the daemon's IPC
 socket. All three accept `~` and `$VAR`.
 
-### 7.8 Keys mavor does not recognize
+### 7.8 `[output]` — delivery mode and opt-in per-application routing
+
+By default, `[output]` uses `mode = "paste-leave-transcript"` and `paste_chord = "shift+insert"` (dual-buffer `CLIPBOARD` + `PRIMARY`), which works across most terminals and GUI applications without inspecting the focused window.
+
+When a specific application needs a different paste chord, keystroke typing, or manual paste (`copy-only`), add opt-in `[[output.rules]]` entries under `[output]`. Rules are evaluated in declared order (first match wins) against the focused Sway window (`$SWAYSOCK`) using case-insensitive wildcard globs (`*` and `?`) on `app_id`, `class` (XWayland), and `title`:
+
+```toml
+[output]
+mode = "paste-leave-transcript"
+paste_chord = "shift+insert"
+
+# Optional ordered per-application overrides (first match wins).
+# Omit [[output.rules]] for zero compositor IPC overhead.
+[[output.rules]]
+app_id = "kitty"
+title = "*nvim*"
+mode = "copy-only"
+
+[[output.rules]]
+class = "Slack"
+paste_chord = "ctrl+v"
+
+[[output.rules]]
+app_id = "remmina"
+mode = "type-only"
+typing_delay_ms = 5
+```
+
+Omitting `[[output.rules]]` performs zero compositor IPC. When rules are configured, `mavor doctor` validates every rule, checks any tools required by those rules, and probes `$SWAYSOCK` to report which rule matches the focused window.
+
+### 7.9 Keys mavor does not recognize
 
 An unknown key is warned about at daemon start, listed by name, and otherwise
 ignored — it is never fatal at load. `mavor doctor` reports the same keys as an

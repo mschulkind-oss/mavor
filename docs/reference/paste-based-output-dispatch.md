@@ -240,6 +240,13 @@ verify clipboard readiness. Paste-specific checks below are skipped.
 4. **Kitty Configuration Check:** Inspects `~/.config/kitty/kitty.conf`. If Kitty is
    present, verifies whether `shift+insert` is mapped to `paste_from_selection` or
    `paste_from_clipboard`, explaining how dual-buffer copy maintains compatibility.
+5. **Conditional Active-Window Routing Check:** Stays silent when
+   `[[output.rules]]` is empty. When rules are configured, `mavor doctor`
+   validates every rule, expands required tool checks (`wtype`, `wl-copy`,
+   `wl-paste`, or `xclip`) across top-level `[output]` and all rules, and
+   probes `$SWAYSOCK` to report the focused window's `app_id`/`class` and
+   matched rule index (or a passing warning if `$SWAYSOCK` is unset or
+   unreachable).
 
 ---
 
@@ -251,8 +258,11 @@ verify clipboard readiness. Paste-specific checks below are skipped.
 | Timed Lease Supervisor | `internal/output/paste.go` | `Paste.Emit` |
 | Selection Capture & Restore | `internal/output/paste.go` | `Paste.Emit` |
 | Native Keystroke Typing | `internal/output/native.go` | `Wayland`, `Wayland.Emit` |
-| Configuration Schema | `internal/config/config.go` | `OutputConfig`, `DefaultOutputDriver`, `DefaultPasteChord` |
-| Diagnostics & Verification | `cmd/mavor/doctor.go` | `checkOutput`, `checkKittyShiftInsert`, `checkPasteOnce` |
+| Active-Window Routing Core | `internal/output/routing_core.go` | `WindowInfo`, `EffectiveOutput`, `FindFocusedWindow`, `MatchGlob`, `ResolveEffectiveOutput` |
+| Sway Window Inspector | `internal/output/inspector_sway.go` | `WindowInspector`, `SwayInspector`, `NewSwayInspector` |
+| Routing Dispatcher | `internal/output/routing.go` | `RoutingDispatcher`, `NewRoutingDispatcher`, `RoutingDispatcher.Emit`, `RoutingDispatcher.Close` |
+| Configuration Schema | `internal/config/config.go`, `internal/config/chord.go` | `Output`, `OutputRule`, `DefaultPasteChord`, `ParsePasteChord` |
+| Diagnostics & Verification | `cmd/mavor/doctor.go` | `checkOutput`, `checkOutputRouting`, `routingVerdict`, `checkKittyShiftInsert`, `checkPasteOnce` |
 
 ---
 
@@ -260,11 +270,15 @@ verify clipboard readiness. Paste-specific checks below are skipped.
 
 The boundary of this subsystem:
 
-- **No active application routing:** `mavor` does not inspect window classes or
-  `app_id` at runtime to choose between paste chords. It uses the universal
-  dual-buffer `Shift+Insert` strategy. Dynamic application detection via Sway IPC
-  is documented separately in [`../design/active-application-output-routing.md`](../design/active-application-output-routing.md)
-  and deferred on the roadmap.
+- **Opt-in active-window routing (`[[output.rules]]`), no built-in heuristics:**
+  Universal dual-buffer `Shift+Insert` remains the unconditional default when
+  `[[output.rules]]` is empty, with zero compositor IPC. When `[[output.rules]]`
+  is configured, `RoutingDispatcher` queries `$SWAYSOCK` synchronously inside
+  `Emit` via `SwayInspector` and evaluates ordered rules (first match wins)
+  using case-insensitive wildcard globs (`*`, `?`) on `app_id`, `class`, and
+  `title` to override `mode`, `paste_chord`, or `typing_delay_ms`. There are no
+  built-in application presets or automatic modal-editor title heuristics; see
+  [`../design/active-application-output-routing.md`](../design/active-application-output-routing.md).
 - **No rich-text clipboard formats:** Selection data is strictly plain text
   (`text/plain;charset=utf-8`). HTML or formatting payloads are not handled.
 - **Paste/typing remain Wayland-only:** Explicit X11 clipboard output uses

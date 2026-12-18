@@ -50,7 +50,7 @@ in milliseconds with no compositor and no audio server.
 | Speech recognition, every runtime | `internal/speech` (`Transcriber`, `StreamTranscriber`, `WordTranscriber`, `Resolve`, `Factory`) |
 | The model catalog, and the runtime and placement it implies | `internal/models` (`Catalog`, `RuntimeFor`, `Select`) |
 | The config file, and the defaults `config init` scaffolds | `internal/config` (`Config`, `Default`, `Resolve`) |
-| Output dispatch (paste and typing) | `internal/output` (`Dispatcher`, `Paste`, `Wayland`) — see [`paste-based-output-dispatch.md`](paste-based-output-dispatch.md) |
+| Output dispatch (paste, typing, and opt-in routing) | `internal/output` (`Dispatcher`, `Paste`, `Wayland`, `RoutingDispatcher`, `WindowInspector`, `SwayInspector`) — see [`paste-based-output-dispatch.md`](paste-based-output-dispatch.md) |
 | The HUD | `internal/overlay` (`Overlay`, `Visual`, `Scene`) — the shared painter supplies both layer-shell and GNOME XWayland presenters |
 | Wayland wire protocol, layer-shell, shm | `internal/wayland` — hand-written, no cgo in this package |
 | Transcript recovery log | `internal/history` (`Store`, `Entry`) |
@@ -433,7 +433,7 @@ cgo.
 | `audio.Recorder` | `Start`, `Stop() (wavPath, error)`, `Level()` | `ParecRecorder` — a `parec` child writing 16 kHz mono s16le |
 | `audio.Ducker` | `Duck`, `Restore` | `CommandDucker` over `wpctl` or `pactl`, auto-detected |
 | `speech.Transcriber` | `Transcribe(ctx, wavPath) (string, error)` | chosen by `speech.Factory` — see below |
-| `output.Dispatcher` | `Emit(ctx, text) error` | `Paste` (default), `Native` / `Wayland` (typing), or `Clipboard` / `X11Clipboard` (copy only) |
+| `output.Dispatcher` | `Emit(ctx, text) error` | `Paste` (default), `Native` / `Wayland` (typing), `Clipboard` / `X11Clipboard` (copy only), or `RoutingDispatcher` (wrapping pre-constructed dispatchers when `[[output.rules]]` is configured, backed by `output.WindowInspector` / `SwayInspector` over `$SWAYSOCK`) |
 | `overlay.Overlay` | `Show(Visual)`, `ShowStack([]Visual)`, `SetLevel`, `SetText`, `SetNotice`, `Close` | `overlay.WL` — layer-shell; `overlay.X11` — passive GNOME XWayland |
 
 Three optional interfaces are discovered by type assertion, so an implementation

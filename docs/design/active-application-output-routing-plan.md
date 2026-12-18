@@ -1,10 +1,10 @@
 ---
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 depends-on:
   - active-application-output-routing.md
-next: "Implement Task s1 ([[output.rules]] config schema and shared paste-chord validation in internal/config)"
+next: "Retained with the design doc as the build record"
 ---
 
 # Plan: Active-application output routing (`[[output.rules]]`)

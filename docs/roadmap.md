@@ -49,10 +49,8 @@ Ordering basis: consumer unblocks and release/operational hygiene first, then co
 
 12. [Dictation workflow follow-ups](planning/dictation-workflows.md) — holds deferred CLI/IPC workflow questions.
 
-13. [Active-application output routing](design/active-application-output-routing.md) — deferred while universal dual-buffer paste covers terminal and GUI targets.
+13. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
 
-14. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
+14. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
 
-15. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
-
-16. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.
+15. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.
