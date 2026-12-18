@@ -1,16 +1,21 @@
 ---
 status: accepted
-stage: DECIDED
+stage: BUILT
 planning-actions: none
 depends-on:
   - batch-word-timestamp-cli.md
-next: "Implement Task s1 (WAV inspection and pure word-timestamp core in internal/audio and internal/speech)"
+next: "None — all tasks (s1–s4) landed"
 ---
 
 # Plan: Headless batch word-timestamp CLI (`mavor transcribe`)
 
-**Status:** 2026-12-17. Completed against the tree, written against `44e7e39`.
+**Status:** 2026-12-18. Built and landed (Tasks s1–s4).
 **Design:** [`batch-word-timestamp-cli.md`](batch-word-timestamp-cli.md).
+
+## Landing notes
+
+- **Task s1–s3:** Landed `audio.InspectWAV`, pure word-timestamp core (`internal/speech/words.go`), `WordTranscriber` adapters (`WhisperCli`, `ServerTranscriber`, `SherpaTranscriber`, `ChunkingTranscriber`), `speech.FactoryForWithOptions`, and headless `mavor transcribe <audio> [flags]` (`cmd/mavor/transcribe_cmd.go`, commit `6b57db2`).
+- **Task s4:** Updated `docs/reference/repository-and-cli.md`, `docs/reference/how-mavor-works.md`, `docs/design/batch-word-timestamp-cli.md`, and this plan to `stage: BUILT`.
 
 **Precedence:**
 1. The design doc wins on behavior. If this plan implies different behavior, the plan is wrong.

@@ -1,7 +1,7 @@
 ---
 status: accepted
-stage: DECIDED
-next: "Execute companion implementation plan batch-word-timestamp-cli-plan.md (starting with Task s1)"
+stage: BUILT
+next: "None — shipped"
 ---
 
 # Headless batch transcription reuses the speech seam, never the daemon
@@ -186,7 +186,7 @@ From [`model-benchmarks.md`](../reports/model-benchmarks.md) and live daemon tel
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
-| OQ-CLI1 | Designer decision (aligned with `@explainers` `MAVOR-21`; owner may overturn): ship self-contained headless `mavor transcribe` (CPU-only in-jail via `sherpa-onnx` / `whisper.cpp`) as the primary interface, with optional `--server-url` mapping to existing `PlacementRemote` for host GPU offloading rather than standing up a dedicated GPU host HTTP daemon. | 2026-12-17 | [§1](#1-cli-contract), [§3](#3-runtime--audio-compatibility), [§6](#6-alternatives-considered) | No |
-| D1 | Designer decision (owner may overturn): expose word timestamps through an optional `speech.WordTranscriber` interface beside `speech.Transcriber`, keeping daemon callers untouched and refusing `--word-timestamps` loudly (`EX_CONFIG` 78) on runtimes that cannot supply them. | 2026-12-17 | [§2](#2-pure-core-vs-effectful-shell-and-ownership), [§3](#3-runtime--audio-compatibility) | No |
-| D2 | Designer decision (owner may overturn): require `--json` whenever `--word-timestamps` is set; omit `prob` when a backend provides no confidence scores and set `endSecInferred: true` when `endSec` is bounded without native durations (never fabricate values). | 2026-12-17 | [§1](#1-cli-contract), [§2](#2-pure-core-vs-effectful-shell-and-ownership) | No |
-| D3 | Designer decision (owner may overturn): accept WAV input only in v1 (no `ffmpeg` dependency, no stdin `-`), and isolate all sidecars, chunk WAVs, and derived hotwords files inside a per-invocation temp directory cleaned up on exit. | 2026-12-17 | [§2](#2-pure-core-vs-effectful-shell-and-ownership), [§3](#3-runtime--audio-compatibility), [§5](#5-non-goals) | No |
+| OQ-CLI1 | Designer decision (aligned with `@explainers` `MAVOR-21`; owner may overturn): ship self-contained headless `mavor transcribe` (CPU-only in-jail via `sherpa-onnx` / `whisper.cpp`) as the primary interface, with optional `--server-url` mapping to existing `PlacementRemote` for host GPU offloading rather than standing up a dedicated GPU host HTTP daemon. | 2026-12-17 | [§1](#1-cli-contract), [§3](#3-runtime--audio-compatibility), [§6](#6-alternatives-considered) | Yes |
+| D1 | Designer decision (owner may overturn): expose word timestamps through an optional `speech.WordTranscriber` interface beside `speech.Transcriber`, keeping daemon callers untouched and refusing `--word-timestamps` loudly (`EX_CONFIG` 78) on runtimes that cannot supply them. | 2026-12-17 | [§2](#2-pure-core-vs-effectful-shell-and-ownership), [§3](#3-runtime--audio-compatibility) | Yes |
+| D2 | Designer decision (owner may overturn): require `--json` whenever `--word-timestamps` is set; omit `prob` when a backend provides no confidence scores and set `endSecInferred: true` when `endSec` is bounded without native durations (never fabricate values). | 2026-12-17 | [§1](#1-cli-contract), [§2](#2-pure-core-vs-effectful-shell-and-ownership) | Yes |
+| D3 | Designer decision (owner may overturn): accept WAV input only in v1 (no `ffmpeg` dependency, no stdin `-`), and isolate all sidecars, chunk WAVs, and derived hotwords files inside a per-invocation temp directory cleaned up on exit. | 2026-12-17 | [§2](#2-pure-core-vs-effectful-shell-and-ownership), [§3](#3-runtime--audio-compatibility), [§5](#5-non-goals) | Yes |

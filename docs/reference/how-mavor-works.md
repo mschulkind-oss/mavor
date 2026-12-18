@@ -47,14 +47,14 @@ in milliseconds with no compositor and no audio server.
 | Side-effect dispatch, the whole pipeline | `internal/daemon` (`Daemon.startRecording`, `stopRecording`, `decodeWorker`, `runDispatcher`) |
 | Wire protocol between CLI and daemon | `internal/ipc` (`Request`, `Response`, `Send`) |
 | Capture, level metering, VAD, ducking | `internal/audio` (`Recorder`, `ParecRecorder`, `Ducker`, `DetectSpeech`) |
-| Speech recognition, every runtime | `internal/speech` (`Transcriber`, `StreamTranscriber`, `Resolve`, `Factory`) |
+| Speech recognition, every runtime | `internal/speech` (`Transcriber`, `StreamTranscriber`, `WordTranscriber`, `Resolve`, `Factory`) |
 | The model catalog, and the runtime and placement it implies | `internal/models` (`Catalog`, `RuntimeFor`, `Select`) |
 | The config file, and the defaults `config init` scaffolds | `internal/config` (`Config`, `Default`, `Resolve`) |
 | Output dispatch (paste and typing) | `internal/output` (`Dispatcher`, `Paste`, `Wayland`) — see [`paste-based-output-dispatch.md`](paste-based-output-dispatch.md) |
 | The HUD | `internal/overlay` (`Overlay`, `Visual`, `Scene`) — the shared painter supplies both layer-shell and GNOME XWayland presenters |
 | Wayland wire protocol, layer-shell, shm | `internal/wayland` — hand-written, no cgo in this package |
 | Transcript recovery log | `internal/history` (`Store`, `Entry`) |
-| Process wiring, every subcommand | `cmd/mavor` (`runDaemon` builds the daemon) |
+| Process wiring, every subcommand | `cmd/mavor` (`runDaemon` builds the daemon; `transcribe` bypasses the daemon to run speech backends headlessly) |
 
 **Reads with:** [`incremental-final-transcription.md`](incremental-final-transcription.md)
 (live-final `streaming` and `segments` execution modes),
@@ -434,10 +434,14 @@ cgo.
 | `output.Dispatcher` | `Emit(ctx, text) error` | `Paste` (default), `Native` / `Wayland` (typing), or `Clipboard` / `X11Clipboard` (copy only) |
 | `overlay.Overlay` | `Show(Visual)`, `ShowStack([]Visual)`, `SetLevel`, `SetText`, `SetNotice`, `Close` | `overlay.WL` — layer-shell; `overlay.X11` — passive GNOME XWayland |
 
-Two optional interfaces are discovered by type assertion, so an implementation
+Three optional interfaces are discovered by type assertion, so an implementation
 opts in by having the methods: `audio.ChunkReader` (a recorder that can hand
-over PCM mid-capture) and `speech.StreamTranscriber` (a transcriber that decodes
-incrementally). A transcriber that implements `io.Closer` is closed at shutdown,
+over PCM mid-capture), `speech.StreamTranscriber` (a transcriber that decodes
+incrementally), and `speech.WordTranscriber` (`TranscribeWords(ctx, wavPath) (Result, error)`
+for word-level timestamps and confidence scores). The daemon uses `Transcriber`
+and `StreamTranscriber`; the headless `mavor transcribe` command bypasses the
+daemon entirely and invokes `Transcriber` or `WordTranscriber` directly on WAV
+files. A transcriber that implements `io.Closer` is closed at shutdown,
 and one with a `Start(context.Context) error` method is started before the
 daemon serves — that is how the warm whisper-server child is supervised.
 
