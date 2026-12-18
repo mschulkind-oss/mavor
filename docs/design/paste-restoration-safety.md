@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `c6c1585`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `f8b6270`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -156,15 +156,16 @@ selections survive daemon exit.
 
 - **Pure settlement machine.** Holds per-buffer state (`unregistered`, `owned`,
   `served`, `taken_over`, `timed_out`, `cleaning_up`) independently for
-  `PRIMARY` and `CLIPBOARD`. Given an event (`registered`,
-  `send_completed(buffer)`, `cancelled(buffer)`, `deadline_expired`,
-  `context_cancelled`) plus the active output mode, it decides the next action
-  for each buffer (`wait`, `restore`, `clear`, `leave`, or `cancel_cleanup`).
-  No I/O or Wayland calls live here.
+  `PRIMARY` and `CLIPBOARD`. Given an event (`registered`, `chord_started`,
+  `chord_completed(err)`, `send_completed(buffer)`, `cancelled(buffer)`,
+  `deadline_expired`, `context_cancelled`) plus the active output mode, it
+  decides the next action for each buffer (`wait`, `restore`, `clear`, `leave`,
+  or `cancel_cleanup`). No I/O or Wayland calls live here.
 - **Effectful shell (connection and protocol).** For the built-in Wayland paste
   path (not custom `copy_command`), `output.Paste` probes `wl_seat` and
   `zwlr_data_control_manager_v1` v2+ once at startup (and in `mavor doctor`,
-  retiring the obsolete `wl-copy --paste-once` check) so missing protocols fail
+  retiring the obsolete `wl-copy --paste-once` check, bounded by
+  `SelectionRegistrationTimeout` (`500 ms`) and `ctx`) so missing protocols fail
   fast, then opens a fresh dedicated Wayland `Conn` per `Emit` and closes it
   before returning. Opening per `Emit` keeps paste independent of the overlay's
   `Display` and `zwlr_layer_shell_v1` (so paste works with the overlay disabled
@@ -178,20 +179,23 @@ selections survive daemon exit.
   [`conn.go`](../../internal/wayland/conn.go) receives incoming `SCM_RIGHTS`
   file descriptors atomically with `MSG_CMSG_CLOEXEC` (so child processes such
   as `wtype` and daemonized `wl-copy` can never inherit a reader's pipe write
-  end and wedge the reader waiting for EOF), queues them in FIFO order, and
-  delivers them to event handlers in decode order (closing any remainder on
-  `Conn.Close`). If `recvmsg` reports `MSG_CTRUNC` (or a `send` event decodes
-  with an empty FIFO queue), the queue can no longer align with events, so
-  `Conn.Dispatch` fails and closes the connection loudly rather than shifting
-  descriptors or substituting fd `0`. Each source advertises plain-text MIME
-  types (`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`,
-  `TEXT`) and hands each offered-MIME `send` fd to a bounded writer goroutine
-  (setting the fd non-blocking so the default `250 ms` write deadline is
-  enforced by the runtime poller rather than blocking an OS thread) that writes
-  the cleaned UTF-8 transcript bytes. Each writer closes its fd and feeds
-  `send_completed` (or a logged transfer failure) to the pure machine; a `send`
-  for an unoffered MIME type closes the fd immediately without writing and does
-  not emit `send_completed`.
+  end and wedge the reader waiting for EOF), queues them in FIFO order under
+  `Conn.mu`, and delivers them to event handlers in decode order; `Conn.Close`
+  drains and closes any remaining queued fds under `Conn.mu` so each fd has a
+  single owner and is closed exactly once without racing `Conn.Dispatch`. A
+  zero-byte `recvmsg` is treated as `io.EOF` (compositor disconnect). If
+  `recvmsg` reports `MSG_CTRUNC` (or a `send` event decodes with an empty FIFO
+  queue), the queue can no longer align with events, so `Conn.Dispatch` fails
+  and closes the connection loudly rather than shifting descriptors or
+  substituting fd `0`. Each source advertises plain-text MIME types
+  (`text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`)
+  and hands each offered-MIME `send` fd to a bounded writer goroutine (setting
+  the fd non-blocking so the default `250 ms` write deadline is enforced by the
+  runtime poller rather than blocking an OS thread) that writes the cleaned
+  UTF-8 transcript bytes. Each writer closes its fd and feeds `send_completed`
+  (or a logged transfer failure) to the pure machine; a `send` for an unoffered
+  MIME type closes the fd immediately without writing and does not emit
+  `send_completed`.
 
 ### Ownership, concurrency, and failure paths
 
@@ -201,29 +205,42 @@ selections survive daemon exit.
   `set_primary_selection` (or across dispatches) raises a fatal `used_source`
   protocol error. Each `Emit` therefore allocates two fresh sources — one for
   `CLIPBOARD` and one for `PRIMARY` — which also identifies which buffer each
-  `send` and `cancelled` event belongs to. Once the data device is bound, a
-  single dedicated reader goroutine owns all `Conn.Dispatch()` reads and
-  forwards protocol events (`registered` from `wl_display.sync`, `cancelled`,
-  `finished`, socket/protocol errors) to the settlement loop over a channel;
-  the settlement loop owns the pure machine and `select`s on protocol events,
-  writer-completion events (`send_completed`), the `350 ms` ceiling timer, and
+  `send` and `cancelled` event belongs to. Both the initial registry/bind
+  roundtrip and post-`set_selection` registration share the
+  `SelectionRegistrationTimeout` (`500 ms`) and `ctx` bound. Once the data
+  device is bound, a single dedicated reader goroutine owns all
+  `Conn.Dispatch()` reads and forwards protocol events (`registered` from
+  `wl_display.sync`, `cancelled`, `finished`, socket/protocol errors) to the
+  settlement loop over a channel; the settlement loop owns the pure machine and
+  `select`s on protocol events, writer-completion events (`send_completed`),
+  `wtype` completion (`chord_completed`), the `350 ms` ceiling timer, and
   `ctx.Done()`. Running `wl_display.sync` through the reader goroutine avoids
   concurrent `Conn.Dispatch()` calls, lets `SelectionRegistrationTimeout`
   (`500 ms`) and `ctx.Done()` interrupt registration immediately, and keeps
   `Conn.Dispatch()` serving `send` events that arrive during registration or
-  while `wtype` is executing without stalling the reader. Every channel send
-  from the reader and writer goroutines selects on a shutdown signal so closing
-  the paste connection and cancelling shutdown always lets all goroutines exit
-  cleanly before `Emit` returns. Any `send` or `cancelled` event arriving
-  during registration (such as `cliphist` reading `CLIPBOARD` immediately after
-  `set_selection`) is served and forwarded to the pure machine rather than
-  dropped; if registration times out or fails, `Emit` skips injecting the chord,
-  runs bounded cleanup for non-taken-over buffers, closes the connection, and
+  while `wtype` is executing without stalling the reader. `wtype` itself runs
+  in its own goroutine under a cancellable sub-context derived from `ctx` (so
+  the settlement loop keeps draining protocol and writer events while the chord
+  is injected, and `finished`, socket errors, or cancellation abort `wtype`
+  immediately); the `350 ms` ceiling timer starts once `wtype` succeeds, giving
+  the focused window the full window after chord injection. Every channel send
+  from the reader, writer, and `wtype` goroutines selects on a shutdown signal
+  so closing the paste connection and cancelling shutdown always lets all
+  goroutines exit cleanly before `Emit` returns. Any `send` or `cancelled`
+  event arriving during registration (such as `cliphist` reading `CLIPBOARD`
+  immediately after `set_selection`) is served and forwarded to the pure
+  machine rather than dropped, except that `PRIMARY` treats `send_completed` as
+  a paste receipt only after `chord_started` so an unexpected pre-chord
+  `PRIMARY` read never restores `PRIMARY` before `wtype` injects the chord
+  (`cancelled` still marks the buffer `taken_over` immediately); if
+  registration times out or fails, `Emit` skips injecting the chord, runs
+  bounded cleanup for non-taken-over buffers, closes the connection, and
   returns the error.
 - **Destroyed-source tombstone until `wl_display.delete_id`.** When `mavor`
   destroys a `zwlr_data_control_source_v1`, the compositor may still have a
   `send` event (carrying an `SCM_RIGHTS` fd) in flight for that object ID.
-  `Conn` keeps a tombstone handler on the destroyed ID until
+  `Conn` installs a tombstone handler on the destroyed ID under `Conn.mu`
+  *before* sending the `destroy` request and keeps it until
   `wl_display.delete_id` arrives; the tombstone pops and closes any late `send`
   fd (and ignores `cancelled`) so the FIFO descriptor queue never shifts onto a
   later event.
@@ -260,8 +277,10 @@ selections survive daemon exit.
   not needed on the in-process path. While the other buffer's source is still
   active (for example, `CLIPBOARD` still in its `350 ms` lease after `PRIMARY`
   settles early under Option A), launching `wl-copy` must not block the
-  `Conn.Dispatch` loop; `Emit` waits for both buffers' cleanup writes to finish
-  before returning. If a `wl-copy` handoff fails or exceeds
+  `Conn.Dispatch` loop; on the happy path `Emit` waits for both buffers'
+  cleanup handoffs to finish *before* closing the paste `Conn` (keeping each
+  in-process source alive until its `wl-copy` handoff completes) and then waits
+  for the reader goroutine to exit before returning. If a `wl-copy` handoff fails or exceeds
   `ClipboardLaunchTimeout` (`3 s`), the shell still drains in-flight writers,
   destroys the in-process source, logs the failure, and joins the cleanup error
   into `Emit`'s return value.
@@ -294,9 +313,10 @@ selections survive daemon exit.
   `zwlr_data_control_device_v1.finished` (seat removed or access revoked) or
   the reader goroutine reports a socket/protocol error mid-`Emit` (such as
   `MSG_CTRUNC`, an empty fd queue on `send`, `wl_display.error`, or compositor
-  disconnect), the shell destroys the device if still open, aborts waiting on
-  active sources, runs bounded cleanup for non-taken-over buffers, and returns
-  the error joined with any cleanup error.
+  disconnect), the shell cancels any in-flight `wtype` goroutine, destroys the
+  device if still open, aborts waiting on active sources, runs bounded cleanup
+  for non-taken-over buffers, and returns the error joined with any cleanup
+  error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
   destroys still-active sources immediately, waits for any in-flight `send`
