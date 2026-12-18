@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `2bea90d`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `6cca989`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -161,11 +161,16 @@ selections survive daemon exit.
   `cleanup_completed(buffer)`, `deadline_expired`, `device_failed`,
   `context_cancelled`) plus the active output mode and prior-snapshot status, it
   decides the next action for each buffer (`wait`, `restore`, `clear`, `leave`,
-  `skip_restore`, or `cancel_cleanup`). Reaching `served` or `timed_out`
-  transitions immediately into `cleaning_up` with the mode's cleanup action;
-  `cancelled` arriving in `cleaning_up` or `settled` is ignored, and `settled`
-  is absorbing so no later event can re-trigger cleanup or `cancel_cleanup`. No
-  I/O or Wayland calls live here.
+  `skip_restore`, or `cancel_cleanup`). `send_completed` and `deadline_expired`
+  act only on `owned` (and `send_completed` on `PRIMARY` only after
+  `chord_started`), transitioning immediately through `served` or `timed_out`
+  into `cleaning_up` with the mode's cleanup action. `taken_over`,
+  `cleaning_up`, and `settled` ignore `send_completed`, `deadline_expired`, and
+  `cancelled` — only `cleanup_completed(buffer)` advances `taken_over` or
+  `cleaning_up` to the absorbing `settled` state, so an in-flight writer
+  finishing during takeover drain cannot trigger a restore over the user's newer
+  copy, and no later event can re-trigger cleanup or `cancel_cleanup`. No I/O or
+  Wayland calls live here.
 - **Per-`Emit` Wayland connection.** For the built-in Wayland paste path (not
   custom `copy_command`), `output.Paste` probes `wl_seat` and
   `zwlr_data_control_manager_v1` v2+ once at startup and in `mavor doctor`
@@ -291,37 +296,45 @@ selections survive daemon exit.
   ([`output-modes.md`](./output-modes.md#principles) P5;
   [`output-modes.md`](./output-modes.md#decision-ledger) D4) and closing the
   check-then-restore race window in the current polling driver. On
-  `cancel_cleanup`, the shell skips spawning `wl-copy`, drains any in-flight
-  `send` writers for that buffer (bounded by the `250 ms` per-fd write timeout),
-  destroys the cancelled source (installing its tombstone first), and emits
-  `cleanup_completed(buffer)` so the buffer reaches `settled`.
+  `cancel_cleanup`, the shell skips spawning `wl-copy`, destroys the cancelled
+  source (installing its tombstone first, ignoring `net.ErrClosed` if `Conn` is
+  already closed) so no new `send` writers can start, drains any already-started
+  in-flight `send` writers for that buffer (bounded by the `250 ms` per-fd write
+  timeout), and emits `cleanup_completed(buffer)` so the buffer reaches
+  `settled`.
 - **Zero-vacancy, non-blocking handoff.** When a buffer settles and needs a
   persistent `wl-copy` handoff (restore of non-empty prior text, or `leave`),
   the pure machine transitions that buffer to `cleaning_up` first so the
   `cancelled` event triggered by `mavor`'s own `wl-copy` is ignored rather than
   misclassified as external takeover.
-  - The shell launches `wl-copy` off the `Conn.Dispatch` loop while the
+  - The shell launches `wl-copy` off the `Conn.Dispatch` loop under a detached
+    `context.Background()` bounded by `ClipboardLaunchTimeout` (`3 s`) while the
     in-process source remains alive (giving atomic compositor takeover with zero
     vacancy gap for concurrent readers, including GUI apps in
     `paste-leave-transcript` or Option B when `PRIMARY` settles early), then
-    drains any in-flight `send` writers for that buffer (bounded by the `250 ms`
-    per-fd write timeout), destroys the source (installing the tombstone), and
-    emits `cleanup_completed(buffer)` so the buffer reaches `settled`.
+    installs the tombstone and destroys the source (ignoring `net.ErrClosed` if
+    `Conn` is already closed) so no new `send` writers can start, drains any
+    already-started in-flight `send` writers for that buffer (bounded by the
+    `250 ms` per-fd write timeout), and emits `cleanup_completed(buffer)` so the
+    buffer reaches `settled`.
   - For a clear (`paste-clear` or a zero-byte prior snapshot in
     `paste-restore-previous`) or a skipped restore (unreadable prior snapshot,
-    logged), draining in-flight writers and destroying the in-process source
-    completes cleanup without spawning `wl-copy`. Because draining in-flight
-    writers proves every started transfer finished, `RestoreDelay` is not needed
-    on the in-process path.
+    logged), installing the tombstone and destroying the in-process source first
+    (immediately clearing the selection and closing the writer set) and then
+    draining already-started in-flight writers completes cleanup without
+    spawning `wl-copy`. Because each started writer holds its own pipe fd
+    independent of the Wayland source object and draining proves every started
+    transfer finished, `RestoreDelay` is not needed on the in-process path.
   - On the happy path, `Emit` waits for both buffers to reach `settled` (all
     cleanup handoffs and `cancel_cleanup` drains finished) *before* closing the
     paste `Conn` (keeping each in-process source alive until its `wl-copy`
     handoff completes) and then waits for the reader goroutine to exit before
     returning. If a `wl-copy` handoff fails or exceeds `ClipboardLaunchTimeout`
-    (`3 s`), the shell still drains in-flight writers, destroys the in-process
-    source, logs the failure, joins the cleanup error into `Emit`'s return
-    value, and emits `cleanup_completed(buffer)` so that buffer reaches
-    `settled` and the other buffer's handoff still completes.
+    (`3 s`), the shell still installs the tombstone, destroys the in-process
+    source, drains already-started in-flight writers, logs the failure, joins
+    the cleanup error into `Emit`'s return value, and emits
+    `cleanup_completed(buffer)` so that buffer reaches `settled` and the other
+    buffer's handoff still completes.
 - **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
   on `PRIMARY` transitions it to `served` and starts cleanup; any additional
   `send` arriving before source destruction is served or closed cleanly without
@@ -370,12 +383,13 @@ selections survive daemon exit.
     error joined with any cleanup error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
-  after selections are set destroys still-active sources immediately, waits for
-  any in-flight `send` writers (bounded by their `250 ms` write deadline) and
-  any buffer already in `cleaning_up` or draining `taken_over` to reach
-  `settled` (never re-running cleanup for `cleaning_up`, `taken_over`, or
-  `settled` buffers), and runs bounded cleanup
-  (`ClipboardLaunchTimeout = 3 s` per buffer) for still-active
+  after selections are set destroys still-active sources immediately (installing
+  their tombstones first), waits for any already-started in-flight `send`
+  writers (bounded by their `250 ms` write deadline) and any buffer already in
+  `cleaning_up` or draining `taken_over` to reach `settled` (never re-running
+  cleanup for `cleaning_up`, `taken_over`, or `settled` buffers), and runs
+  bounded cleanup (detached `context.Background()` with
+  `ClipboardLaunchTimeout = 3 s` per buffer) for still-active
   (`unregistered`/`owned`) buffers before `Emit` returns.
 
 ### Risks
@@ -385,8 +399,8 @@ selections survive daemon exit.
 | Late `send` event on a destroyed source leaves an orphaned `SCM_RIGHTS` fd in the FIFO queue and shifts later events | Keep a tombstone handler on destroyed source IDs until `wl_display.delete_id` arrives, popping and closing any late fd |
 | Incoming `SCM_RIGHTS` pipe fd without `FD_CLOEXEC` is inherited by `wtype` or daemonized `wl-copy`, wedging the pasting app waiting for EOF | Receive `SCM_RIGHTS` atomically with `MSG_CMSG_CLOEXEC` so child processes never inherit reader pipe fds |
 | Kernel truncates ancillary data (`MSG_CTRUNC`), dropping one or more `SCM_RIGHTS` fds and desynchronizing the FIFO queue | Fail and close the paste connection loudly on `MSG_CTRUNC` rather than delivering mismatched fds to later events |
-| Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before destroying the source |
-| Synchronous `wl-copy` handoff blocks `Conn.Dispatch` or leaves a vacancy gap while replacing the in-process source | Transition the buffer to `cleaning_up`, launch `wl-copy` off the dispatch loop while the in-process source remains alive until handoff completes, then drain writers and destroy the source |
+| Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout), install the tombstone and destroy the source before draining writers so no new writers start during teardown |
+| Synchronous `wl-copy` handoff blocks `Conn.Dispatch` or leaves a vacancy gap while replacing the in-process source | Transition the buffer to `cleaning_up`, launch `wl-copy` off the dispatch loop under a detached `3 s` timeout while the in-process source remains alive until handoff completes, then install the tombstone, destroy the source, and drain writers |
 | Compositor advertises `zwlr_data_control_manager_v1` v1 without `set_primary_selection` | Require v2+ during binding and fail loudly at startup and in `mavor doctor` rather than sending an invalid opcode |
 | Late `CLIPBOARD` reader past `350 ms` under Option A still reads restored text | Log every `CLIPBOARD` `send` with MIME type and elapsed time so future changes rest on measured readers |
 
