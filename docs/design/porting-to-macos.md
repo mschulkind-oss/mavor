@@ -13,7 +13,7 @@ vantage:
 
 # macOS is not a fifth compositor
 
-**Status:** 2026-12-18. Audited against `d242ea2`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
+**Status:** 2026-12-18. Audited against `c05b980`. Nothing built. External macOS claims retain their 2026-09-06 check dates; [§13](#13-what-i-could-not-confirm) lists what cannot be confirmed without a Mac.
 
 > **In short.** Porting mavor to macOS is not a fifth compositor backend — it is a second product: a signed, notarized `.app` that owns the main thread, ships its own audio resampler, and navigates TCC's signature-keyed permission model.
 
@@ -89,7 +89,7 @@ because someone wants to dictate on a Mac.
 
 ## 2. What the code actually says today
 
-Verified 2026-12-18 against `d242ea2`, in this container, with the Go toolchain
+Verified 2026-12-18 against `c05b980`, in this container, with the Go toolchain
 targeting `darwin/arm64`.
 
 ### 2.1 Three files block the build: two in `internal/wayland` and one in `internal/output`
@@ -140,7 +140,7 @@ implementation behind it at the same time.
 [`../reference/how-mavor-works.md`](../reference/how-mavor-works.md#the-seams)
 names five, not the four in [`../../AGENTS.md`](../../AGENTS.md) —
 `audio.Ducker` is a seam too. Line references verified 2026-12-18 against
-`d242ea2`:
+`c05b980`:
 
 | Seam | Declared at | Linux implementation | What macOS needs |
 | :--- | :--- | :--- | :--- |
@@ -692,10 +692,15 @@ wrong:
   writes on Linux) fails config validation with an actionable error naming
   `pasteboard` (or omitting the key); `output.copy_command` remains an optional
   paste-mode helper override and is ignored by `copy-only`. Optional
-  `[[output.rules]]` entries ([`internal/config/config.go#L188-L193`](../../internal/config/config.go#L188-L193))
-  are Linux compositor-IPC routing rules and are out of scope for the first
-  macOS port (a non-empty `[[output.rules]]` list on darwin warns or fails
-  clearly rather than silently matching nothing). An explicit `paths.socket` or
+  `[[output.rules]]` entries
+  ([`internal/config/config.go#L188-L193`](../../internal/config/config.go#L188-L193),
+  backed by Linux Sway IPC in
+  [`internal/output/inspector_sway.go`](../../internal/output/inspector_sway.go)
+  and [`internal/output/routing.go`](../../internal/output/routing.go)) are
+  Linux compositor-IPC routing rules and are out of scope for the first macOS
+  port: a non-empty `[[output.rules]]` list on darwin fails config validation
+  with an actionable error stating that `[[output.rules]]` is not supported on
+  macOS, rather than silently matching nothing. An explicit `paths.socket` or
   `XDG_RUNTIME_DIR` whose resolved socket path exceeds Darwin's 103-byte
   `sockaddr_un.sun_path` limit (104 bytes minus NUL) fails fast at
   validation/startup rather than with an opaque `bind` error.
