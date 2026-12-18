@@ -153,3 +153,48 @@ func TestX11SetupRequiresSessionEnvironment(t *testing.T) {
 		t.Fatalf("setup error: %v", err)
 	}
 }
+
+func TestSelectOutputRouting(t *testing.T) {
+	cfg := config.Default().Output
+	d, _, err := selectOutput(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.(*output.Paste); !ok {
+		t.Fatalf("empty rules must return concrete *output.Paste, got %T", d)
+	}
+
+	cfg.Rules = []config.OutputRule{
+		{AppID: "kitty", PasteChord: "ctrl+shift+v"},
+		{AppID: "code", Mode: config.OutputModeCopyOnly},
+	}
+	d, closeFn, err := selectOutput(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.(*output.RoutingDispatcher); !ok || closeFn == nil {
+		t.Fatalf("configured rules must return *output.RoutingDispatcher with closer, got %T close=%v", d, closeFn != nil)
+	}
+	if err := closeFn(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildSingleOutputTypingDelay(t *testing.T) {
+	delay := 5
+	cfg := config.Default().Output
+	cfg.Mode = config.OutputModeTypeOnly
+	cfg.TypingDelayMS = &delay
+
+	d, _, err := buildSingleOutput(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, ok := d.(*output.Wayland)
+	if !ok {
+		t.Fatalf("TypingDelayMS != nil must select *output.Wayland, got %T", d)
+	}
+	if w.TypingDelayMS == nil || *w.TypingDelayMS != 5 {
+		t.Fatalf("Wayland.TypingDelayMS = %v, want 5", w.TypingDelayMS)
+	}
+}

@@ -408,6 +408,22 @@ func selectOutput(cfg config.Output, logger *slog.Logger) (output.Dispatcher, fu
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if len(cfg.Rules) == 0 {
+		return buildSingleOutput(cfg, logger)
+	}
+	rd, err := output.NewRoutingDispatcher(cfg, output.NewSwayInspector(), func(c config.Output) (output.Dispatcher, func() error, error) {
+		return buildSingleOutput(c, logger)
+	}, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rd, rd.Close, nil
+}
+
+func buildSingleOutput(cfg config.Output, logger *slog.Logger) (output.Dispatcher, func() error, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	logger.Info("output: mode selected", "mode", cfg.Mode)
 	if cfg.CopyOnly() {
 		logger.Info("output: copy-only; paste manually", "clipboard_backend", cfg.ClipboardBackend)
@@ -424,11 +440,13 @@ func selectOutput(cfg config.Output, logger *slog.Logger) (output.Dispatcher, fu
 		p.RestoreSelection, p.Clipboard, p.ClearSelections = cfg.RestoresPrevious(), cfg.LeavesTranscript(), cfg.ClearsSelections()
 		return p, nil, nil
 	}
-	if native, err := output.NewNative(logger); err == nil {
-		native.Clipboard = cfg.LeavesTranscript()
-		return native, native.Close, nil
-	} else {
-		logger.Warn("output: falling back to wtype", "err", err)
+	if cfg.TypingDelayMS == nil {
+		if native, err := output.NewNative(logger); err == nil {
+			native.Clipboard = cfg.LeavesTranscript()
+			return native, native.Close, nil
+		} else {
+			logger.Warn("output: falling back to wtype", "err", err)
+		}
 	}
 	w := output.NewWayland()
 	w.Logger, w.Clipboard, w.TypingDelayMS = logger, cfg.LeavesTranscript(), cfg.TypingDelayMS

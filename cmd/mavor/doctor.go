@@ -4,6 +4,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"github.com/mschulkind-oss/mavor/internal/overlay"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/ipc"
 	"github.com/mschulkind-oss/mavor/internal/models"
+	"github.com/mschulkind-oss/mavor/internal/output"
 	"github.com/mschulkind-oss/mavor/internal/speech"
 )
 
@@ -77,6 +80,11 @@ func runDoctor() error {
 		{"Wayland session", checkWayland},
 		{"Audio capture (parec/Pulse)", checkAudio},
 		{"Output dispatch", checkOutput},
+	}
+	if cfg, err := config.Load(""); err == nil && len(cfg.Output.Rules) > 0 {
+		checks = append(checks, Check{"Active-window routing", checkOutputRouting})
+	}
+	checks = append(checks, []Check{
 		{"Virtual typing (wtype)", checkWtype},
 		{"Clipboard backend", checkClipboard},
 		{"HUD presentation", checkHUD},
@@ -91,7 +99,7 @@ func runDoctor() error {
 		{"OSC device ducking", checkOSCDucking},
 		{"Daemon socket status", checkDaemon},
 		{"Systemd user service", checkServiceUnit},
-	}
+	}...)
 
 	failed := 0
 	for _, c := range checks {
@@ -282,24 +290,57 @@ func installedModelPath(cfg config.Config, name string) string {
 	return filepath.Join(cfg.Paths.Models, "sherpa", dir)
 }
 
+func effectiveOutputCapabilities(o config.Output) (needsWtype, needsWlCopy, needsWlPaste, needsX11 bool) {
+	checkOne := func(mode string) {
+		if mode == "" {
+			mode = config.DefaultOutputMode
+		}
+		eff := config.Output{Mode: mode, ClipboardBackend: o.ClipboardBackend}
+		if eff.CopyOnly() {
+			if eff.ClipboardBackend == "x11" {
+				needsX11 = true
+			} else {
+				needsWlCopy = true
+			}
+			return
+		}
+		needsWtype = true
+		needsWlCopy = true
+		if eff.PasteDelivered() {
+			needsWlPaste = true
+		}
+	}
+	checkOne(o.Mode)
+	for _, r := range o.Rules {
+		if r.Mode != "" {
+			checkOne(r.Mode)
+		}
+	}
+	return needsWtype, needsWlCopy, needsWlPaste, needsX11
+}
+
 func getMissingTools(cfg config.Config) []string {
 	var missing []string
 	if _, err := exec.LookPath("parec"); err != nil {
 		missing = append(missing, "parec")
 	}
-	if !cfg.Output.CopyOnly() {
+	needsWtype, needsWlCopy, needsWlPaste, needsX11 := effectiveOutputCapabilities(cfg.Output)
+	if needsWtype {
 		if _, err := exec.LookPath("wtype"); err != nil {
 			missing = append(missing, "wtype")
 		}
 	}
-	copyTool := "wl-copy"
-	if cfg.Output.CopyOnly() && cfg.Output.ClipboardBackend == "x11" {
-		copyTool = "xclip"
+	if needsX11 {
+		if _, err := exec.LookPath("xclip"); err != nil {
+			missing = append(missing, "xclip")
+		}
 	}
-	if _, err := exec.LookPath(copyTool); err != nil {
-		missing = append(missing, copyTool)
+	if needsWlCopy {
+		if _, err := exec.LookPath("wl-copy"); err != nil {
+			missing = append(missing, "wl-copy")
+		}
 	}
-	if cfg.Output.PasteDelivered() {
+	if needsWlPaste {
 		if _, err := exec.LookPath("wl-paste"); err != nil {
 			missing = append(missing, "wl-paste")
 		}
@@ -541,7 +582,8 @@ func checkWtype() (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	if cfg.Output.CopyOnly() {
+	needsWtype, _, _, _ := effectiveOutputCapabilities(cfg.Output)
+	if !needsWtype {
 		return true, "copy-only output: virtual keyboard and wtype are not required"
 	}
 	if p, err := exec.LookPath("wtype"); err == nil {
@@ -555,10 +597,11 @@ func checkClipboard() (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	if cfg.Output.CopyOnly() {
-		if cfg.Output.ClipboardBackend == "x11" {
-			return checkX11Clipboard()
-		}
+	needsWtype, needsWlCopy, needsWlPaste, needsX11 := effectiveOutputCapabilities(cfg.Output)
+	if needsX11 && !needsWlCopy && !needsWlPaste && !needsWtype {
+		return checkX11Clipboard()
+	}
+	if !needsWtype && !needsWlPaste {
 		if _, err := exec.LookPath("wl-copy"); err != nil {
 			return false, "copy-only mode requires wl-copy (install wl-clipboard)"
 		}
@@ -572,10 +615,16 @@ func checkClipboard() (bool, string) {
 	if _, err := exec.LookPath("wl-paste"); err == nil {
 		pasteOk = true
 	}
-	if copyOk && pasteOk {
-		return true, "wl-copy and wl-paste installed"
+	if needsWlPaste {
+		if copyOk && pasteOk {
+			return true, "wl-copy and wl-paste installed"
+		}
+		return false, "wl-clipboard tools missing (fix: install wl-clipboard)"
 	}
-	return false, "wl-clipboard tools missing (fix: install wl-clipboard)"
+	if copyOk {
+		return true, "wl-copy installed"
+	}
+	return false, "wl-copy missing (fix: install wl-clipboard)"
 }
 
 func checkOutput() (bool, string) {
@@ -583,8 +632,9 @@ func checkOutput() (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	if cfg.Output.CopyOnly() {
-		if cfg.Output.ClipboardBackend == "x11" {
+	needsWtype, _, needsWlPaste, needsX11 := effectiveOutputCapabilities(cfg.Output)
+	if !needsWtype && !needsWlPaste {
+		if needsX11 {
 			return checkX11Clipboard()
 		}
 		_, err := exec.LookPath("wl-copy")
@@ -604,20 +654,47 @@ func checkOutput() (bool, string) {
 	return outputVerdict(cfg, wtypeErr == nil, copyErr == nil, pasteErr == nil, pasteOnce, kittyBinding)
 }
 
+func checkOutputRouting() (bool, string) {
+	cfg, err := config.Load("")
+	if err != nil {
+		return false, err.Error()
+	}
+	win, err := output.NewSwayInspector().FocusedWindow(context.Background())
+	return routingVerdict(cfg.Output, win, err)
+}
+
+func routingVerdict(cfg config.Output, win output.WindowInfo, err error) (bool, string) {
+	if err := cfg.ValidateMode(); err != nil {
+		return false, err.Error()
+	}
+	if errors.Is(err, output.ErrNoSwaySock) {
+		return true, fmt.Sprintf("%d rule(s) configured; warning: SWAYSOCK is unset (routing will fall back to default [output])", len(cfg.Rules))
+	}
+	if err != nil {
+		return true, fmt.Sprintf("%d rule(s) configured; warning: Sway IPC probe failed (%v) (routing will fall back to default [output])", len(cfg.Rules), err)
+	}
+	eff, idx := output.ResolveEffectiveOutput(cfg, cfg.Rules, win)
+	if idx >= 0 {
+		return true, fmt.Sprintf("%d rule(s) configured; focused app_id=%q class=%q matched rule[%d] (mode=%s)", len(cfg.Rules), win.AppID, win.Class, idx, eff.Mode)
+	}
+	return true, fmt.Sprintf("%d rule(s) configured; focused app_id=%q class=%q matched no rule (using default mode=%s)", len(cfg.Rules), win.AppID, win.Class, eff.Mode)
+}
+
 func outputVerdict(cfg config.Config, wtypeFound, copyFound, pasteFound bool, pasteOnceSupported bool, kittyBinding string) (bool, string) {
 	if err := cfg.Output.ValidateMode(); err != nil {
 		return false, err.Error()
 	}
-	if cfg.Output.CopyOnly() {
-		if cfg.Output.ClipboardBackend == "x11" {
-			return checkX11Clipboard()
-		}
+	needsWtype, needsWlCopy, needsWlPaste, needsX11 := effectiveOutputCapabilities(cfg.Output)
+	if needsX11 && !needsWtype && !needsWlCopy && !needsWlPaste {
+		return checkX11Clipboard()
+	}
+	if !needsWtype && !needsWlPaste {
 		if !copyFound {
 			return false, "copy-only mode requires wl-copy (install wl-clipboard)"
 		}
 		return true, "Copy-only output; paste manually. Virtual keyboard and wtype are not required. Helper availability does not verify a successful clipboard transfer."
 	}
-	if cfg.Output.PasteDelivered() {
+	if needsWlPaste {
 		if !copyFound || !pasteFound {
 			return false, "paste modes require wl-copy and wl-paste (wl-clipboard tools missing)"
 		}
@@ -627,15 +704,21 @@ func outputVerdict(cfg config.Config, wtypeFound, copyFound, pasteFound bool, pa
 		if !pasteOnceSupported {
 			return false, "wl-copy does not support --paste-once (upgrade wl-clipboard)"
 		}
-		msg := fmt.Sprintf("paste mode %s (%s, dual-buffer)", cfg.Output.Mode, cfg.Output.PasteChord)
-		if kittyBinding != "" {
-			msg += " — Kitty: " + kittyBinding
+		if cfg.Output.PasteDelivered() {
+			msg := fmt.Sprintf("paste mode %s (%s, dual-buffer)", cfg.Output.Mode, cfg.Output.PasteChord)
+			if kittyBinding != "" {
+				msg += " — Kitty: " + kittyBinding
+			}
+			return true, msg
 		}
-		return true, msg
+		return true, fmt.Sprintf("%s default with %d routing rule(s) (paste tools verified)", cfg.Output.Mode, len(cfg.Output.Rules))
 	}
 
 	if !wtypeFound {
 		return false, "virtual typing requires wtype (or compositor with zwp_virtual_keyboard_v1)"
+	}
+	if cfg.Output.CopyOnly() && !copyFound {
+		return false, "copy-only mode requires wl-copy (install wl-clipboard)"
 	}
 	return true, "typing mode (in-process zwp_virtual_keyboard_v1 with wtype fallback)"
 }

@@ -2,11 +2,14 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/ipc"
+	"github.com/mschulkind-oss/mavor/internal/output"
 	"github.com/mschulkind-oss/mavor/internal/speech"
 )
 
@@ -469,5 +472,90 @@ func TestDaemonVerdict(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRoutingVerdict(t *testing.T) {
+	cfg := config.Default().Output
+	cfg.Rules = []config.OutputRule{
+		{AppID: "kitty", PasteChord: "ctrl+shift+v"},
+		{Class: "Slack", Mode: config.OutputModeCopyOnly},
+	}
+
+	tests := []struct {
+		name    string
+		win     output.WindowInfo
+		err     error
+		wantOK  bool
+		wantMsg []string
+	}{
+		{
+			name:    "matched rule reports app_id, class, and rule index",
+			win:     output.WindowInfo{AppID: "kitty", Title: "shell"},
+			wantOK:  true,
+			wantMsg: []string{"kitty", "rule[0]"},
+		},
+		{
+			name:    "unmatched window falls back to default",
+			win:     output.WindowInfo{AppID: "firefox"},
+			wantOK:  true,
+			wantMsg: []string{"firefox", "default"},
+		},
+		{
+			name:    "unset SWAYSOCK warns without failing",
+			err:     output.ErrNoSwaySock,
+			wantOK:  true,
+			wantMsg: []string{"warning", "SWAYSOCK"},
+		},
+		{
+			name:    "IPC error warns without failing",
+			err:     errors.New("dial unix: connection refused"),
+			wantOK:  true,
+			wantMsg: []string{"warning", "connection refused"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, msg := routingVerdict(cfg, tc.win, tc.err)
+			if ok != tc.wantOK {
+				t.Errorf("routingVerdict() ok = %v, want %v (msg %q)", ok, tc.wantOK, msg)
+			}
+			for _, want := range tc.wantMsg {
+				if !strings.Contains(msg, want) {
+					t.Errorf("routingVerdict() msg = %q, want containing %q", msg, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDoctorRuleExpandedToolRequirements(t *testing.T) {
+	cfg := config.Default()
+	cfg.Output.Mode = config.OutputModeCopyOnly
+	cfg.Output.Rules = []config.OutputRule{
+		{AppID: "kitty", Mode: config.OutputModePasteLeaveTranscript},
+	}
+
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, name := range []string{"parec", "whisper-cli", "wl-copy"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	missing := getMissingTools(cfg)
+	missingSet := make(map[string]bool, len(missing))
+	for _, m := range missing {
+		missingSet[m] = true
+	}
+	if !missingSet["wtype"] || !missingSet["wl-paste"] {
+		t.Fatalf("getMissingTools = %v, want wtype and wl-paste required by rule", missing)
+	}
+
+	ok, _ := outputVerdict(cfg, false, true, false, false, "")
+	if ok {
+		t.Fatal("outputVerdict accepted copy-only top-level with paste rule when wtype/wl-paste are missing")
 	}
 }
