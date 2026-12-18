@@ -9,7 +9,7 @@ next: "Implement Task s1 (document parakeet-tdt-0.6b-v2 as the opt-in long-form 
 
 # Plan: LLM-oriented model selection and long-form transducer guidance
 
-**Status:** 2026-12-18. Completed against the tree, written against `bb0475b`.
+**Status:** 2026-12-18. Completed against the tree, written against `cef7d30`.
 **Design:** [`llm-oriented-model-selection.md`](llm-oriented-model-selection.md).
 
 **Precedence:**
@@ -40,7 +40,7 @@ next: "Implement Task s1 (document parakeet-tdt-0.6b-v2 as the opt-in long-form 
 
 - **Pre-existing dead roadmap anchors in [`docs/choosing-a-model.md`](../choosing-a-model.md).** `uvx vantage-check docs/choosing-a-model.md` currently reports three pre-existing `link/dead-section-anchor` errors (`:439`, `:581`, `:615`). **Constraint:** do not treat those three as regressions from Task s1 and do not expand Task s1's fence to rewrite unrelated roadmap anchors; confirm your edits introduce zero new `vantage-check` findings.
 - **Generated benchmark reports are read-only.** [`docs/reports/model-benchmarks.md`](../reports/model-benchmarks.md) and [`docs/reports/model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) carry `status: generated` from `just bench`. **Constraint:** never hand-edit either report.
-- **68 s wall times are BUSY-host cold-load floors, not release-to-final latencies.** [`docs/reports/model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md#L36) ran under load average 5.84 → 12.59 and includes model load; warm after-stop figures (6.39–7.15 s for `parakeet-tdt-0.6b-v2`, 0.19 s for opt-in `segments` at 18.80% WER) come from [`docs/reports/incremental-final-prototype.md`](../reports/incremental-final-prototype.md). **Constraint:** keep both caveats explicit when quoting 68 s numbers so [`docs/choosing-a-model.md`](../choosing-a-model.md) stays consistent with lines 128–139.
+- **68 s wall times are BUSY-host cold-load floors, not release-to-final latencies.** [`docs/reports/model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md#L36) ran under load average 5.84 → 12.59 and includes model load; warm after-stop figures (6.39–7.15 s for `parakeet-tdt-0.6b-v2`, 0.19 s for `segments` at 18.80% WER) come from [`docs/reports/incremental-final-prototype.md`](../reports/incremental-final-prototype.md). **Constraint:** keep both caveats explicit when quoting 68 s numbers so [`docs/choosing-a-model.md`](../choosing-a-model.md) stays consistent with lines 128–139.
 - **Inbound links break when the design graduates.** [`docs/design/porting-to-macos.md`](porting-to-macos.md#L1313) links the compacted [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) anchor (already broken since compaction in `bb0475b`) and [`docs/research/incremental-final-transcription.md`](../research/incremental-final-transcription.md#L98) links [`llm-oriented-model-selection.md`](llm-oriented-model-selection.md). **Constraint:** Task s2 must update both in the same commit that deletes the design and plan.
 - **Owner may overturn [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger).** [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) is a designer decision (Option A: retain `whisper-base.en`). **Constraint:** if the owner overturns it to Option B (`parakeet-tdt-0.6b-v2`), stop and do not execute Task s1/s2 — that branch requires a new code-change plan covering `config.DefaultModel`, `mavor config init`, CLI empty-cache hints, `mavor setup`, `mavor doctor`, and tests.
 
@@ -57,10 +57,10 @@ next: "Implement Task s1 (document parakeet-tdt-0.6b-v2 as the opt-in long-form 
   - **c3:** [`docs/design/llm-oriented-model-selection.md`](llm-oriented-model-selection.md) marks [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) `Built` as `Yes` and sets `stage: BUILT`; [`docs/design/llm-oriented-model-selection-plan.md`](llm-oriented-model-selection-plan.md) sets `stage: BUILT`; [`docs/roadmap.md`](../roadmap.md) item 7 (`~line 38`) reflects the settled default awaiting graduation.
 - **Settled (do not re-open):**
   - `config.DefaultModel` remains `"whisper-base.en"` ([`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) Option A, designer decision; owner may overturn).
-  - `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "after-stop"`, and `advanced.chunking = "auto"` do not change.
+  - `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "auto"`, and `advanced.chunking = "auto"` do not change.
   - Switching to `parakeet-tdt-0.6b-v2` is a one-line opt-in (`model = "parakeet-tdt-0.6b-v2"` followed by `mavor setup`).
   - No GPU execution provider is added to `sherpa-onnx-go`.
-- **Preconditions:** clean worktree on `bb0475b` (or descendant where `config.DefaultModel == "whisper-base.en"` and [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) remains Option A). Stop and report if [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) was overturned or any named file has unrelated edits.
+- **Preconditions:** clean worktree on `cef7d30` (or descendant where `config.DefaultModel == "whisper-base.en"` and [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) remains Option A). Stop and report if [`OQ-MOD3`](llm-oriented-model-selection.md#decision-ledger) was overturned or any named file has unrelated edits.
 - **Verification first:** confirm the gap in [`docs/choosing-a-model.md`](../choosing-a-model.md):
 
 ```bash

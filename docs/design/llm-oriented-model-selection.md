@@ -4,14 +4,14 @@ author: "Matthew Schulkind"
 date: 2026-12-18
 status: accepted
 stage: DECIDED
-next: "Document parakeet-tdt-0.6b-v2 as the opt-in long-form transducer alternative in docs/choosing-a-model.md, then graduate"
+next: "Execute companion implementation plan llm-oriented-model-selection-plan.md (starting with Task s1)"
 tags: [design, llm, models, sherpa, whisper, nemotron, parakeet, benchmarks]
 summary: "Model evaluation criteria for long-form technical dictation to LLM coding agents, audited 68-second stress benchmarks, and the default-model decision (OQ-MOD3)."
 ---
 
 # Dictating to LLM agents breaks short-clip model defaults
 
-**Status:** 2026-12-18. Audited against `0ad0eed`. Long-form stress fixture, WAV downsampling, and `config.DefaultModel = "whisper-base.en"` are built; designer decision on [OQ-MOD3](#decision-ledger) retains `whisper-base.en` as default (owner may overturn).
+**Status:** 2026-12-18. Audited against `cef7d30`. Long-form stress fixture, WAV downsampling, and `config.DefaultModel = "whisper-base.en"` are built; designer decision on [OQ-MOD3](#decision-ledger) retains `whisper-base.en` as default (owner may overturn); companion implementation plan completed.
 
 > **In short.** Short-clip prose benchmarks reward punctuation and capitalization that LLM coding agents do not need, while hiding 30-second window drops, repetition loops, and post-release waits that ruin 60-second technical prompts.
 
@@ -23,7 +23,7 @@ summary: "Model evaluation criteria for long-form technical dictation to LLM cod
 
 **Needs your ruling:** None (designer decision on [OQ-MOD3](#decision-ledger) retains `whisper-base.en`; owner may overturn).
 
-**Reads with:** [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](../reference/incremental-final-transcription.md) (incremental live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
+**Reads with:** [`llm-oriented-model-selection-plan.md`](./llm-oriented-model-selection-plan.md) (completed companion implementation plan, ready for build), [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](../reference/incremental-final-transcription.md) (incremental live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
 
 ---
 
@@ -97,7 +97,7 @@ Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical
 | Candidate | Strengths | Trade-offs / Traps | Verdict |
 | :--- | :--- | :--- | :--- |
 | **`whisper-base.en`** | 141 MiB download; 374 MB CPU RSS (132 MB GPU host); 4.09 s CPU / 1.00 s GPU on 68 s; 0.0% 20 s WER, 11.3% 68 s WER. | Raw unchunked mode dropped *"let's verify"* near the 30 s mark; production relies on `advanced.chunking = "auto"` to avoid boundary drops. | **Retained default ([`OQ-MOD3`](#decision-ledger), designer decision; owner may overturn).** |
-| **`parakeet-tdt-0.6b-v2`** | Native window-free TDT decoding; zero dropped phrases on 68 s; lowest CER (3.6%) and tied best WER (11.3%). | CPU-only; 460 MiB archive (~900 MiB unpacked); 1.90 GB peak RSS; 10.25 s on 68 s (warm after-stop 6.39–7.15 s). Opt-in `final_mode = "segments"` cuts release wait to 0.19 s but raises 68 s WER to 18.80% ([`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)). | **Opt-in long-form transducer alternative ([`OQ-MOD3`](#decision-ledger) Option B, rejected as default).** |
+| **`parakeet-tdt-0.6b-v2`** | Native window-free TDT decoding; zero dropped phrases on 68 s; lowest CER (3.6%) and tied best WER (11.3%). | CPU-only; 460 MiB archive (~900 MiB unpacked); 1.90 GB peak RSS; 10.25 s on 68 s (warm after-stop 6.39–7.15 s). `final_mode = "segments"` (selected under `advanced.final_mode = "auto"`) cuts release wait to 0.19 s but raises 68 s WER to 18.80% ([`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)). | **Opt-in long-form transducer alternative ([`OQ-MOD3`](#decision-ledger) Option B, rejected as default).** |
 | **`whisper-distil-large-v3`** | 5.95 s on 68 s with Vulkan GPU and 204 MB host RAM. | 45.20 s on CPU; unpunctuated on short clips. | Rejected as default (unusable on CPU). |
 | **`whisper-medium.en`** | 12.0% WER and 3.5% CER on 68 s. | 38.09 s and 2.11 GB RSS on CPU. | Rejected as default (too slow on CPU). |
 
@@ -109,7 +109,7 @@ Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical
 
 - **Pure vs. effectful split and one-writer rules:** `config.DefaultModel` in [`internal/config/config.go`](../../internal/config/config.go) is the single pure definition of the out-of-the-box default; `mavor config init` scaffolds from `config.Default()`. `mavor setup` is the sole effectful downloader that fetches the configured `model` and companion; daemon startup never auto-downloads or silently substitutes a missing model.
 - **Existing configs and upgrade path:** Existing `config.toml` files that explicitly set `model` are never modified. Users without a `config.toml` (or with `model` unset) inherit `config.DefaultModel` on next start; if that model is not yet in the cache, daemon startup fails fast with the existing missing-model error pointing to `mavor setup`.
-- **Non-goals:** This design does not change `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "after-stop"`, or `advanced.chunking = "auto"`, and does not add GPU execution providers to `sherpa-onnx-go`.
+- **Non-goals:** This design does not change `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "auto"`, or `advanced.chunking = "auto"`, and does not add GPU execution providers to `sherpa-onnx-go`.
 - **What done looks like:**
   - Under the designer decision retaining `whisper-base.en` ([OQ-MOD3](#decision-ledger)): `config.DefaultModel` remains `"whisper-base.en"`, no code change is needed, [`choosing-a-model.md`](../choosing-a-model.md) notes `parakeet-tdt-0.6b-v2` as the opt-in long-form transducer alternative, and this document graduates.
   - *(If the owner overturns [`OQ-MOD3`](#decision-ledger) to Option B, `parakeet-tdt-0.6b-v2`):* `config.DefaultModel`, `mavor config init`, CLI empty-cache hints, and [`choosing-a-model.md`](../choosing-a-model.md) switch to `"parakeet-tdt-0.6b-v2"`, `mavor setup` fetches it alongside `zipformer-streaming` on a clean install, and `mavor doctor` reports `parakeet-tdt-0.6b-v2` running in-process on CPU.
