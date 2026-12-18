@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `6ec0ae6`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `f0b6b5d`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -197,24 +197,25 @@ selections survive daemon exit.
   `set_primary_selection` (or across dispatches) raises a fatal `used_source`
   protocol error. Each `Emit` therefore allocates two fresh sources — one for
   `CLIPBOARD` and one for `PRIMARY` — which also identifies which buffer each
-  `send` and `cancelled` event belongs to. A single dedicated reader goroutine
-  owns `Conn.Dispatch()` reads and forwards protocol events (`cancelled`,
+  `send` and `cancelled` event belongs to. Once the data device is bound, a
+  single dedicated reader goroutine owns all `Conn.Dispatch()` reads and
+  forwards protocol events (`registered` from `wl_display.sync`, `cancelled`,
   `finished`, socket/protocol errors) to the settlement loop over a channel;
   the settlement loop owns the pure machine and `select`s on protocol events,
   writer-completion events (`send_completed`), the `350 ms` ceiling timer, and
-  `ctx.Done()`. Separating the socket reader from the settlement loop ensures
-  `send_completed` from a writer goroutine or `ctx.Done()` wakes settlement
-  immediately instead of waiting on a blocked socket read, and closing the
-  paste connection unblocks the reader goroutine cleanly before `Emit` returns.
-  Calling `set_selection` and `set_primary_selection` followed by a
-  `wl_display.sync` roundtrip — bounded by `SelectionRegistrationTimeout`
-  (`500 ms`) and `ctx` — proves registration synchronously without subprocess
-  exec latency or `wl-paste` polling. Any `send` or `cancelled` event arriving
-  during that roundtrip (such as `cliphist` reading `CLIPBOARD` immediately
-  after `set_selection`) is served and forwarded to the pure machine rather
-  than dropped; if the roundtrip times out or fails, `Emit` skips injecting
-  the chord, runs bounded cleanup for non-taken-over buffers, closes the
-  connection, and returns the error.
+  `ctx.Done()`. Running `wl_display.sync` through the reader goroutine avoids
+  concurrent `Conn.Dispatch()` calls, lets `SelectionRegistrationTimeout`
+  (`500 ms`) and `ctx.Done()` interrupt registration immediately, and keeps
+  `Conn.Dispatch()` serving `send` events that arrive during registration or
+  while `wtype` is executing without stalling the reader. Every channel send
+  from the reader and writer goroutines selects on a shutdown signal so closing
+  the paste connection and cancelling shutdown always lets all goroutines exit
+  cleanly before `Emit` returns. Any `send` or `cancelled` event arriving
+  during registration (such as `cliphist` reading `CLIPBOARD` immediately after
+  `set_selection`) is served and forwarded to the pure machine rather than
+  dropped; if registration times out or fails, `Emit` skips injecting the chord,
+  runs bounded cleanup for non-taken-over buffers, closes the connection, and
+  returns the error.
 - **Destroyed-source tombstone until `wl_display.delete_id`.** When `mavor`
   destroys a `zwlr_data_control_source_v1`, the compositor may still have a
   `send` event (carrying an `SCM_RIGHTS` fd) in flight for that object ID.
@@ -232,23 +233,31 @@ selections survive daemon exit.
   | `paste-leave-transcript` | First `send_completed`, `cancelled`, or `350 ms` ceiling (destroying the source clears `PRIMARY`) | Handed off to persistent `wl-copy` once `PRIMARY` settles (unless `taken_over`) |
   | `paste-clear` | First `send_completed`, `cancelled`, or `350 ms` ceiling | `350 ms` ceiling or `cancelled` so GUI readers keep the full window; destroying the source is the clear |
 
-- **Immediate takeover detection and non-blocking handoff.** When any external
-  client copies during `Emit`, the compositor emits
+- **Immediate takeover detection and zero-vacancy, non-blocking handoff.** When
+  any external client copies during `Emit`, the compositor emits
   `zwlr_data_control_source_v1.cancelled` on that buffer's source. The
   settlement machine marks the buffer `taken_over` and cancels any pending
   restore, clear, or leave write ([`output-modes.md`](./output-modes.md#principles)
   P5; [`output-modes.md`](./output-modes.md#decision-ledger) D4), closing the
-  check-then-restore race window in the current polling driver. Before `mavor`
-  runs its own `wl-copy` handoff (restore or `leave`), the shell drains any
-  in-flight `send` writes for that buffer (bounded by the `250 ms` per-fd write
-  timeout), transitions the buffer to `cleaning_up`, and destroys that buffer's
-  in-process source first so `mavor`'s own replacement never registers as
-  external takeover. Because draining in-flight writers proves every started
-  transfer finished, `RestoreDelay` is not needed on the in-process path. While
-  the other buffer's source is still active (for example, `CLIPBOARD` still in
-  its `350 ms` lease after `PRIMARY` settles early under Option A), launching
-  `wl-copy` must not block the `Conn.Dispatch` loop; `Emit` waits for both
-  buffers' cleanup writes to finish before returning.
+  check-then-restore race window in the current polling driver. When a buffer
+  settles and needs a persistent `wl-copy` handoff (restore of non-empty prior
+  text or `leave`), the pure machine transitions that buffer to `cleaning_up`
+  first so the `cancelled` event triggered by `mavor`'s own `wl-copy` is
+  ignored rather than misclassified as external takeover; the shell launches
+  `wl-copy` while the in-process source remains alive (giving atomic compositor
+  takeover with zero vacancy gap for concurrent readers, including GUI apps in
+  `paste-leave-transcript` or Option B when `PRIMARY` settles early), then
+  drains any in-flight `send` writers for that buffer (bounded by the `250 ms`
+  per-fd write timeout) and destroys the source (installing the tombstone). For
+  a clear (`paste-clear` or a zero-byte prior snapshot in
+  `paste-restore-previous`), draining in-flight writers and destroying the
+  in-process source is the clear without spawning `wl-copy`. Because draining
+  in-flight writers proves every started transfer finished, `RestoreDelay` is
+  not needed on the in-process path. While the other buffer's source is still
+  active (for example, `CLIPBOARD` still in its `350 ms` lease after `PRIMARY`
+  settles early under Option A), launching `wl-copy` must not block the
+  `Conn.Dispatch` loop; `Emit` waits for both buffers' cleanup writes to finish
+  before returning.
 - **Idempotent receipts and unread-buffer ceiling.** The first completed `send`
   on `PRIMARY` transitions it to `served` and starts cleanup; any additional
   `send` arriving before source destruction is served or closed cleanly without
@@ -267,17 +276,20 @@ selections survive daemon exit.
   `Emit` logs the error, skips waiting for a receipt that will never arrive,
   runs immediate per-buffer cleanup for non-taken-over buffers, and returns the
   `wtype` error (joined with any cleanup error).
-- **Missing protocol, connect failure, or `finished`.** `set_primary_selection`
-  requires `zwlr_data_control_manager_v1` version 2 or later (version 1 covers
-  `CLIPBOARD` only). If the compositor omits `wl_seat` or
-  `zwlr_data_control_manager_v1` v2+, initialization fails loudly and
+- **Missing protocol, connect failure, `finished`, or mid-`Emit` socket error.**
+  `set_primary_selection` requires `zwlr_data_control_manager_v1` version 2 or
+  later (version 1 covers `CLIPBOARD` only). If the compositor omits `wl_seat`
+  or `zwlr_data_control_manager_v1` v2+, initialization fails loudly and
   `mavor doctor` reports it; there is no silent fallback to an unlogged timed
   guess. If a per-`Emit` connect or bind fails before selections are set, `Emit`
   returns the error without falling back to `wl-copy` holders and skips
   restoration because no selection was overwritten. If the compositor sends
-  `zwlr_data_control_device_v1.finished` mid-`Emit` (seat removed or access
-  revoked), the shell destroys the device, aborts waiting on active sources,
-  runs bounded cleanup for non-taken-over buffers, and returns an error.
+  `zwlr_data_control_device_v1.finished` (seat removed or access revoked) or
+  the reader goroutine reports a socket/protocol error mid-`Emit` (such as
+  `MSG_CTRUNC`, an empty fd queue on `send`, `wl_display.error`, or compositor
+  disconnect), the shell destroys the device if still open, aborts waiting on
+  active sources, runs bounded cleanup for non-taken-over buffers, and returns
+  the error joined with any cleanup error.
 - **Serialization and cancellation.** `Emit` remains serialized in spoken order
   ([`output-modes.md`](./output-modes.md#principles) P6). Context cancellation
   destroys the active sources immediately and runs bounded cleanup
@@ -289,8 +301,8 @@ selections survive daemon exit.
 | :--- | :--- |
 | Late `send` event on a destroyed source leaves an orphaned `SCM_RIGHTS` fd in the FIFO queue and shifts later events | Keep a tombstone handler on destroyed source IDs until `wl_display.delete_id` arrives, popping and closing any late fd |
 | Kernel truncates ancillary data (`MSG_CTRUNC`), dropping one or more `SCM_RIGHTS` fds and desynchronizing the FIFO queue | Fail and close the paste connection loudly on `MSG_CTRUNC` rather than delivering mismatched fds to later events |
-| Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before `wl-copy` handoff |
-| Synchronous `wl-copy` restoration on `PRIMARY` blocks `Conn.Dispatch` while `CLIPBOARD` is still within its `350 ms` lease | Run per-buffer `wl-copy` handoff off the dispatch loop while any source remains active, joining cleanup before `Emit` returns |
+| Slow or hung reader blocks pipe writes and stalls `Conn.Dispatch`, delaying `cancelled` or receipts on the other buffer | Serve each `send` fd in a bounded writer goroutine (`250 ms` write timeout) and drain writers before destroying the source |
+| Synchronous `wl-copy` handoff blocks `Conn.Dispatch` or leaves a vacancy gap while replacing the in-process source | Transition the buffer to `cleaning_up`, launch `wl-copy` off the dispatch loop while the in-process source remains alive until handoff completes, then drain writers and destroy the source |
 | Compositor advertises `zwlr_data_control_manager_v1` v1 without `set_primary_selection` | Require v2+ during binding and fail loudly at startup and in `mavor doctor` rather than sending an invalid opcode |
 | Late `CLIPBOARD` reader past `350 ms` under Option A still reads restored text | Log every `CLIPBOARD` `send` with MIME type and elapsed time so future changes rest on measured readers |
 
