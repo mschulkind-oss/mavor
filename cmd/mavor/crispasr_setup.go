@@ -162,7 +162,7 @@ func (c *crispInstaller) ensure(cfg config.Config, force bool) (bool, error) {
 		installedBin := filepath.Join(c.installDir, "crispasr")
 		linkDest := installedBin
 		if c.symlinkPath != "" {
-			if err := linkCrispBinary(installedBin, c.symlinkPath); err != nil {
+			if err := linkBinary(installedBin, c.symlinkPath); err != nil {
 				_ = os.RemoveAll(c.installDir)
 				return false, err
 			}
@@ -189,7 +189,7 @@ func replaceDir(srcDir, destDir string) error {
 	return nil
 }
 
-func linkCrispBinary(target, symlinkPath string) error {
+func linkBinary(target, symlinkPath string) error {
 	if err := os.MkdirAll(filepath.Dir(symlinkPath), 0o755); err != nil {
 		return fmt.Errorf("create bin dir %s: %w", filepath.Dir(symlinkPath), err)
 	}

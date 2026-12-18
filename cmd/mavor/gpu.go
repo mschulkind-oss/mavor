@@ -96,9 +96,9 @@ func resolveWhisperBackends(startup, ldd string) []string {
 // whisperGPUBackends asks the whisper binary on PATH what it loaded. --help is
 // enough to trigger backend loading, so this needs no model and no audio.
 func whisperGPUBackends() []string {
-	path, err := exec.LookPath("whisper-cli")
+	path, err := speech.ResolveWhisperBinary("whisper-cli")
 	if err != nil {
-		if path, err = exec.LookPath("whisper-cpp"); err != nil {
+		if path, err = speech.ResolveWhisperBinary("whisper-cpp"); err != nil {
 			return nil
 		}
 	}

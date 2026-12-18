@@ -161,9 +161,12 @@ func runSetup(force bool) error {
 		}
 	}
 
-	// Step 2b: CrispASR runtime binary (when a configured model uses CrispASR)
+	// Step 2b: Runtime binaries (when configured models use CrispASR or whisper.cpp)
 	if _, err := ensureCrispASR(cfg, force); err != nil {
 		return fmt.Errorf("setup crispasr: %w", err)
+	}
+	if _, err := ensureWhisperCpp(cfg, force); err != nil {
+		return fmt.Errorf("setup whisper.cpp: %w", err)
 	}
 
 	// Step 3: Model cache directory
@@ -345,16 +348,14 @@ func getMissingTools(cfg config.Config) []string {
 			missing = append(missing, "wl-paste")
 		}
 	}
-	switch models.RuntimeFor(cfg.Model) {
-	case models.RuntimeWhisper:
-		if _, err := exec.LookPath("whisper-cli"); err != nil {
+	if needsWhisperCpp(cfg) {
+		if _, err := speech.ResolveWhisperBinary("whisper-cli"); err != nil {
 			missing = append(missing, "whisper-cli")
 		}
-	case models.RuntimeLlama:
-		if cfg.Advanced.Server == "" {
-			if _, err := exec.LookPath("llama-server"); err != nil {
-				missing = append(missing, "llama-server")
-			}
+	}
+	if models.RuntimeFor(cfg.Model) == models.RuntimeLlama && cfg.Advanced.Server == "" {
+		if _, err := exec.LookPath("llama-server"); err != nil {
+			missing = append(missing, "llama-server")
 		}
 	}
 	return missing
@@ -419,7 +420,7 @@ func installSystemPackages(distro string, missing []string) error {
 			case "wl-copy":
 				pkgs = append(pkgs, "wl-clipboard")
 			case "whisper-cli":
-				pkgs = append(pkgs, "whisper-cpp")
+				pkgs = append(pkgs, whisperVulkanBuildPrereqs(distro)...)
 			}
 		}
 	case "ubuntu", "debian":
@@ -436,7 +437,7 @@ func installSystemPackages(distro string, missing []string) error {
 			case "wl-copy":
 				pkgs = append(pkgs, "wl-clipboard")
 			case "whisper-cli":
-				pkgs = append(pkgs, "build-essential", "cmake", "git")
+				pkgs = append(pkgs, whisperVulkanBuildPrereqs(distro)...)
 			}
 		}
 	case "fedora":
@@ -453,7 +454,7 @@ func installSystemPackages(distro string, missing []string) error {
 			case "wl-copy":
 				pkgs = append(pkgs, "wl-clipboard")
 			case "whisper-cli":
-				pkgs = append(pkgs, "gcc-c++", "cmake", "git")
+				pkgs = append(pkgs, whisperVulkanBuildPrereqs(distro)...)
 			}
 		}
 	default:
@@ -485,68 +486,7 @@ func installSystemPackages(distro string, missing []string) error {
 		}
 	}
 
-	for _, m := range missing {
-		if m == "whisper-cli" {
-			if _, err := exec.LookPath("whisper-cli"); err != nil {
-				buildWhisperCpp()
-			}
-		}
-	}
 	return nil
-}
-
-func buildWhisperCpp() {
-	if _, err := exec.LookPath("whisper-cli"); err == nil {
-		return
-	}
-	fmt.Println("\n⚙️  Building whisper.cpp with Vulkan GPU acceleration from source...")
-	tmpDir := filepath.Join(os.TempDir(), "mavor-whisper-build")
-	_ = os.RemoveAll(tmpDir)
-
-	cloneCmd := exec.Command("git", "clone", "--depth", "1", "https://github.com/ggerganov/whisper.cpp.git", tmpDir)
-	cloneCmd.Stdout = os.Stdout
-	cloneCmd.Stderr = os.Stderr
-	if err := cloneCmd.Run(); err != nil {
-		fmt.Printf("⚠️  Failed to clone whisper.cpp: %v\n", err)
-		return
-	}
-
-	cmakeCmd := exec.Command("cmake", "-B", filepath.Join(tmpDir, "build"), "-S", tmpDir, "-DGGML_VULKAN=ON")
-	cmakeCmd.Stdout = os.Stdout
-	cmakeCmd.Stderr = os.Stderr
-	if err := cmakeCmd.Run(); err != nil {
-		fmt.Printf("⚠️  CMake configure failed: %v\n", err)
-		return
-	}
-
-	buildCmd := exec.Command("cmake", "--build", filepath.Join(tmpDir, "build"), "-j")
-	buildCmd.Stdout = os.Stdout
-	buildCmd.Stderr = os.Stderr
-	if err := buildCmd.Run(); err != nil {
-		fmt.Printf("⚠️  CMake build failed: %v\n", err)
-		return
-	}
-
-	cliSrc := filepath.Join(tmpDir, "build", "bin", "whisper-cli")
-	srvSrc := filepath.Join(tmpDir, "build", "bin", "whisper-server")
-
-	// Copy to user local bin (~/.local/bin)
-	home, _ := os.UserHomeDir()
-	localBin := filepath.Join(home, ".local", "bin")
-	_ = os.MkdirAll(localBin, 0o755)
-	_ = exec.Command("cp", cliSrc, filepath.Join(localBin, "whisper-cli")).Run()
-	_ = exec.Command("cp", srvSrc, filepath.Join(localBin, "whisper-server")).Run()
-
-	// Also try copying to system /usr/local/bin
-	installCmd := exec.Command("sudo", "cp", cliSrc, srvSrc, "/usr/local/bin/")
-	installCmd.Stdout = os.Stdout
-	installCmd.Stderr = os.Stderr
-	if err := installCmd.Run(); err == nil {
-		fmt.Println("✅ Installed whisper-cli and whisper-server to /usr/local/bin")
-	} else {
-		fmt.Printf("✅ Installed whisper-cli and whisper-server to %s\n", localBin)
-	}
-	_ = os.RemoveAll(tmpDir)
 }
 
 func checkWayland() (bool, string) {
@@ -795,12 +735,12 @@ func checkRuntime() (bool, string) {
 			if _, err := speech.ResolveCrispBinary(); err != nil {
 				return false, msg + " — crispasr was not found in $PATH or ~/.local/bin (fix: run 'mavor setup' or 'mavor doctor --fix', or set advanced.server)"
 			}
-		} else if _, err := exec.LookPath("whisper-server"); err != nil {
-			return false, msg + " — whisper-server is not in $PATH (fix: install whisper.cpp, or set advanced.placement = \"subprocess\")"
+		} else if _, err := speech.ResolveWhisperBinary("whisper-server"); err != nil {
+			return false, msg + " — whisper-server is not in $PATH or ~/.local/bin (fix: run 'mavor doctor --fix', or set advanced.placement = \"subprocess\")"
 		}
 	case models.PlacementSubprocess:
-		if _, err := exec.LookPath("whisper-cli"); err != nil {
-			return false, msg + " — whisper-cli is not in $PATH (fix: run 'mavor doctor --fix')"
+		if _, err := speech.ResolveWhisperBinary("whisper-cli"); err != nil {
+			return false, msg + " — whisper-cli is not in $PATH or ~/.local/bin (fix: run 'mavor doctor --fix')"
 		}
 	}
 	return true, msg

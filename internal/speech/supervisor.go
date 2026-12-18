@@ -117,9 +117,9 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 func DefaultServerCommand(ctx context.Context, cfg SupervisorConfig) *exec.Cmd {
 	binary := cfg.BinaryPath
 	if binary == "" {
-		if path, err := exec.LookPath("whisper-server"); err == nil {
+		if path, err := ResolveWhisperBinary("whisper-server"); err == nil {
 			binary = path
-		} else if path, err := exec.LookPath("whisper-cpp-server"); err == nil {
+		} else if path, err := ResolveWhisperBinary("whisper-cpp-server"); err == nil {
 			binary = path
 		} else {
 			binary = "whisper-server"

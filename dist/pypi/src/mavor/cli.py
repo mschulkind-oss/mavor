@@ -45,15 +45,14 @@ def _target() -> tuple[str, str]:
             "the overlay is built on Linux shared memory. Linux only, for now."
         )
 
-    # amd64 only. mavor became a cgo program, and cgo cannot cross-compile to
-    # arm64 from the amd64 release runner, so no arm64 archive is published —
-    # see the goarch comment in .goreleaser.yaml. An arm64 user builds from
-    # source until that is resolved, so say that rather than 404ing.
+    # linux/amd64 only (settled in docs/design/packaging-and-distribution.md,
+    # OQ-PKG2): mavor links sherpa-onnx through cgo, and linux/arm64 release
+    # artifacts are deferred until requested by an arm64 user.
     arch = {"x86_64": "amd64", "amd64": "amd64"}.get(machine)
     if arch is None:
         sys.exit(
-            f"mavor publishes no {machine} build: it links sherpa-onnx through cgo, "
-            "which the amd64 release builder cannot cross-compile. Build from "
+            f"mavor publishes linux/amd64 builds only (no {machine} release "
+            "archive): arm64 releases are deferred until requested. Build from "
             f"source instead: https://github.com/{REPO}"
         )
 

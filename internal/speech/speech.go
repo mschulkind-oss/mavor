@@ -82,7 +82,7 @@ func DefaultCommandWithOpts(ctx context.Context, model, wavPath string, opts Whi
 	if opts.Prompt != "" {
 		args = append(args, "--prompt", opts.Prompt)
 	}
-	return exec.CommandContext(ctx, "whisper-cli", args...)
+	return exec.CommandContext(ctx, resolveWhisperOrDefault("whisper-cli"), args...)
 }
 
 // WordCommandWithOpts builds the whisper-cli invocation for word-level
@@ -108,7 +108,7 @@ func WordCommandWithOpts(ctx context.Context, model, wavPath, outPrefix string, 
 	if opts.Prompt != "" {
 		args = append(args, "--prompt", opts.Prompt)
 	}
-	return exec.CommandContext(ctx, "whisper-cli", args...)
+	return exec.CommandContext(ctx, resolveWhisperOrDefault("whisper-cli"), args...)
 }
 
 type WhisperCli struct {

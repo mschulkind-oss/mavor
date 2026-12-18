@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/mschulkind-oss/mavor/internal/config"
@@ -141,7 +140,7 @@ func AdjustForEnvironment(sel models.Selection) models.Selection {
 		return sel
 	}
 	for _, name := range serverBinaryNames {
-		if _, err := exec.LookPath(name); err == nil {
+		if _, err := ResolveWhisperBinary(name); err == nil {
 			return sel
 		}
 	}

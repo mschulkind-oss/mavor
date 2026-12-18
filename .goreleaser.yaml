@@ -45,14 +45,14 @@ builds:
     # exist — nothing else here is Linux-specific.
     goos:
       - linux
-    # amd64 only, and that is an unanswered question rather than a decision.
+    # linux/amd64 only (settled in docs/design/packaging-and-distribution.md, OQ-PKG2):
     #
     # cgo cannot cross-compile to arm64 from the amd64 runner: `go build` with
     # GOARCH=arm64 fails in runtime/cgo with `gcc_arm64.S:30: Error: no such
-    # instruction`. arm64 needs either a native arm64 runner or an
-    # aarch64-linux-gnu cross toolchain installed in the release workflow, and
-    # nobody has chosen which. Until then the arch is absent from releases —
-    # the PyPI wrapper says so, and an arm64 user builds from source.
+    # instruction`. linux/arm64 releases are deferred until requested by an arm64
+    # user (at which point a native ubuntu-24.04-arm build job will be added).
+    # Until then the arch is absent from releases — the PyPI wrapper says so, and
+    # an arm64 user builds from source.
     goarch:
       - amd64
     # Post-link, pre-archive. The cgo directive in sherpa-onnx-go-linux
