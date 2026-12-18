@@ -1,6 +1,6 @@
 # Dispatched only from main. Validates the frozen SHA before any target code
 # runs, builds target preparation in a read-only job, and only then creates
-# the immutable annotated tag and dispatches release.yml.
+# the immutable annotated tag and dispatches release.yml and publish.yml.
 name: Release request
 run-name: Release request v${{ inputs.version }} @ ${{ inputs.sha }}
 
@@ -159,7 +159,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Re-verify CI proof, create immutable tag if absent, and dispatch release.yml
+      - name: Re-verify CI proof, create immutable tag if absent, and dispatch release.yml and publish.yml
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -189,6 +189,10 @@ jobs:
             fi
           fi
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f "version=${RELEASE_VERSION}" \
+            -f "sha=${RELEASE_SHA}" \
+            -f "request_run_id=${REQUEST_RUN_ID}"
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f "version=${RELEASE_VERSION}" \
             -f "sha=${RELEASE_SHA}" \
             -f "request_run_id=${REQUEST_RUN_ID}"

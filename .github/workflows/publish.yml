@@ -1,21 +1,74 @@
 name: Publish
+run-name: Publish PyPI v${{ inputs.version }} @ ${{ inputs.sha }} (req ${{ inputs.request_run_id }})
 
-# Triggered by the tag, not by `release: published`, which is what swarf and
-# polyclav key off. goreleaser creates mavor's release using GITHUB_TOKEN, and
-# GitHub deliberately does not raise workflow-triggering events for anything
-# GITHUB_TOKEN does — so a release-event trigger here would simply never fire.
+# Dispatched by release-request.yml alongside release.yml.
 #
-# There is no ordering problem in going early: the wheel carries no binary. It
-# resolves and downloads the release archive on first run, so it only needs the
-# assets to exist by the time somebody installs, not by the time it publishes.
+# release-request.yml creates the immutable annotated tag with GITHUB_TOKEN,
+# and GitHub deliberately does not raise `on: push: tags:` events for tags
+# created by GITHUB_TOKEN. Using workflow_dispatch with the exact version, SHA,
+# and originating request_run_id aligns PyPI publishing with the pre-tag
+# release gate while preserving the OIDC-pinned publish.yml filename.
+#
+# There is no ordering problem in going alongside release.yml: the wheel carries
+# no binary. It resolves and downloads the release archive on first run, so it
+# only needs the assets to exist by the time somebody installs.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without v prefix)"
+        required: true
+        type: string
+      sha:
+        description: "Exact full commit SHA tagged for this release"
+        required: true
+        type: string
+      request_run_id:
+        description: "Originating release-request.yml run ID"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-publish-pypi
+  cancel-in-progress: false
 
 jobs:
-  pypi:
+  eligibility:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse rerun before publication
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::Publication reruns are refused; inspect partial state read-only with the owner."
+          exit 1
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
+
+      - name: Verify immutable tag resolves to requested SHA and validate CHANGELOG section
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse "refs/tags/v${RELEASE_VERSION}^{commit}")
+          if [ "$actual" != "$RELEASE_SHA" ]; then
+            echo "::error::Tag v${RELEASE_VERSION} resolves to ${actual}, expected ${RELEASE_SHA}."
+            exit 1
+          fi
+          sh scripts/changelog-section.sh "$RELEASE_VERSION" >/dev/null
+
+  pypi:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     # PyPI trusted publishing (OIDC) is pinned to this workflow's filename at
     # pypi.org/manage/account/publishing. Renaming this file breaks publishing
     # until the pending publisher is updated to match.
@@ -24,10 +77,17 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Refuse rerun before publication
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::Publication reruns are refused; inspect partial state read-only with the owner."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
-          # setuptools-scm reads the version off the tag, so the tag has to be
-          # in the clone.
+          # setuptools-scm reads the version off the tag, so check out the
+          # immutable tag with full history.
+          ref: refs/tags/v${{ inputs.version }}
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v7
@@ -46,9 +106,10 @@ jobs:
       # upload entirely.
       - name: Check whether this version is already on PyPI
         id: existing
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if curl -fsS "https://pypi.org/pypi/mavor/${version}/json" >/dev/null; then
+          if curl -fsS "https://pypi.org/pypi/mavor/${RELEASE_VERSION}/json" >/dev/null; then
             echo "already=true" >> "$GITHUB_OUTPUT"
           else
             echo "already=false" >> "$GITHUB_OUTPUT"

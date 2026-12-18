@@ -33,8 +33,8 @@ Each refusal prints the exact step that fixes it before any workflow is dispatch
 
 1. **`eligibility` (`release-request.yml`):** Validates that the workflow runs from `main`, checks `origin/main` ancestry and tag state, and runs `tools/release-gate --dispatch-on-missing`. If no `push` run of `ci.yml` exists for that exact SHA (or a newer push cancelled it), `release-gate` dispatches `ci.yml` once with `sha` in a non-cancelling `CI-release-<sha>` concurrency group and waits for `check` and `integration` to pass. A failed CI run is never retried.
 2. **`prepare-target` (read-only):** Checks out the frozen SHA without publication credentials, verifies `CHANGELOG.md` matches the requested version, and verifies `go build` compiles `./cmd/mavor` cleanly.
-3. **`tag-and-release`:** Refuses reruns (`GITHUB_RUN_ATTEMPT != 1`), re-verifies CI proof and `origin/main` ancestry, creates the immutable annotated tag `vX.Y.Z` at the frozen SHA (or resumes a tag-only state at that exact SHA), and dispatches `release.yml`.
-4. **`release.yml`:** Verifies the tag resolves to the requested SHA, extracts the release notes with `scripts/changelog-section.sh`, and runs GoReleaser to publish the release archive and update `Formula/mavor.rb` in `mschulkind-oss/homebrew-tap`.
+3. **`tag-and-release`:** Refuses reruns (`GITHUB_RUN_ATTEMPT != 1`), re-verifies CI proof and `origin/main` ancestry, creates the immutable annotated tag `vX.Y.Z` at the frozen SHA (or resumes a tag-only state at that exact SHA), and dispatches both `release.yml` and `publish.yml`.
+4. **`release.yml` & `publish.yml`:** Both verify that the tag resolves to the requested SHA and validate `CHANGELOG.md` before publishing. `release.yml` extracts the release notes with `scripts/changelog-section.sh` and runs GoReleaser to publish the release archive and update `Formula/mavor.rb` in `mschulkind-oss/homebrew-tap`; `publish.yml` builds the Python wrapper wheel and publishes it to PyPI via OIDC trusted publishing.
 
 ## Read-only inspection after a failure
 
@@ -44,6 +44,7 @@ Never delete or move a tag or run `gh run rerun --failed` after tag creation. In
 git ls-remote origin refs/tags/vVERSION 'refs/tags/vVERSION^{}'
 gh run list --repo mschulkind-oss/mavor --workflow release-request.yml --limit 20
 gh run list --repo mschulkind-oss/mavor --workflow release.yml --limit 20
+gh run list --repo mschulkind-oss/mavor --workflow publish.yml --limit 20
 gh run view RUN_ID --repo mschulkind-oss/mavor
 gh release view vVERSION --repo mschulkind-oss/mavor
 ```
