@@ -193,12 +193,31 @@ func Factory(cfg config.Config, logger *slog.Logger) (Transcriber, error) {
 	return FactoryFor(cfg, res, logger)
 }
 
+// FactoryOptions configures per-invocation overrides for FactoryForWithOptions.
+type FactoryOptions struct {
+	PromptOverride string
+	ScratchDir     string
+	Chunking       string
+}
+
 // FactoryFor builds the transcriber for an already-resolved model, so a
 // caller that has resolved the configuration for its own reasons — to log it,
 // or to report it in `doctor` — does not resolve it twice.
 func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcriber, error) {
+	return FactoryForWithOptions(cfg, res, logger, FactoryOptions{})
+}
+
+// FactoryForWithOptions builds the transcriber for an already-resolved model
+// with optional per-invocation prompt, scratch directory, and chunking
+// overrides, leaving FactoryFor unchanged for daemon callers.
+func FactoryForWithOptions(cfg config.Config, res Resolution, logger *slog.Logger, opts FactoryOptions) (Transcriber, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	chunking := cfg.Advanced.Chunking
+	if opts.Chunking != "" {
+		chunking = opts.Chunking
 	}
 
 	// The vocabulary reaches a whisper model as an initial prompt, and it is
@@ -209,10 +228,18 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 	var prompt string
 	switch res.Runtime {
 	case models.RuntimeWhisper:
-		prompt = WhisperPrompt(LoadVocabulary(cfg, logger), logger)
+		if opts.PromptOverride != "" {
+			prompt = CapPromptString(opts.PromptOverride, logger)
+		} else {
+			prompt = WhisperPrompt(LoadVocabulary(cfg, logger), logger)
+		}
 	case models.RuntimeLlama:
 		if res.LlamaProtocol != "realtime" {
-			prompt = LlamaPrompt(LoadVocabulary(cfg, logger))
+			if opts.PromptOverride != "" {
+				prompt = opts.PromptOverride
+			} else {
+				prompt = LlamaPrompt(LoadVocabulary(cfg, logger))
+			}
 		}
 	}
 
@@ -223,7 +250,7 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 				st := NewServerTranscriber(res.Server)
 				st.Model = cfg.Model
 				st.Logger = logger
-				return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+				return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 
 			case models.PlacementLocalServer:
 				st := NewServerTranscriber("")
@@ -238,7 +265,7 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 					CommandFunc:      CrispServerCommand,
 					Logger:           logger,
 				})
-				return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+				return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 			}
 		}
 
@@ -249,7 +276,7 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 			lt.Prompt = prompt
 			lt.Protocol = res.LlamaProtocol
 			lt.Logger = logger
-			return WrapChunking(lt, cfg.Advanced.Chunking, logger), nil
+			return wrapChunkingWithScratch(lt, chunking, opts.ScratchDir, logger), nil
 
 		case models.PlacementLocalServer:
 			lt := NewLlamaTranscriber("")
@@ -267,7 +294,7 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 				CommandFunc:      LlamaServerCommand,
 				Logger:           logger,
 			})
-			return WrapChunking(lt, cfg.Advanced.Chunking, logger), nil
+			return wrapChunkingWithScratch(lt, chunking, opts.ScratchDir, logger), nil
 		}
 	}
 
@@ -277,7 +304,7 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 			st := NewServerTranscriber(res.Server)
 			st.Model = cfg.Model
 			st.Logger = logger
-			return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+			return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 
 		case models.PlacementLocalServer:
 			st := NewServerTranscriber("")
@@ -300,12 +327,12 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 				Logger:           logger,
 			})
 			if streaming {
-				return WrapChunking(&CrispStreamTranscriber{
+				return wrapChunkingWithScratch(&CrispStreamTranscriber{
 					ServerTranscriber: st,
 					wsPort:            wsPort,
-				}, cfg.Advanced.Chunking, logger), nil
+				}, chunking, opts.ScratchDir, logger), nil
 			}
-			return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+			return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 		}
 	}
 
@@ -315,15 +342,16 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 		cli.Threads = cfg.Advanced.Threads
 		cli.NoGPU = cfg.GPUOff()
 		cli.Prompt = prompt
+		cli.ScratchDir = opts.ScratchDir
 		cli.Logger = logger
-		return WrapChunking(cli, cfg.Advanced.Chunking, logger), nil
+		return wrapChunkingWithScratch(cli, chunking, opts.ScratchDir, logger), nil
 
 	case models.PlacementRemote:
 		st := NewServerTranscriber(res.Server)
 		st.Model = cfg.Model
 		st.Prompt = prompt
 		st.Logger = logger
-		return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+		return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 
 	case models.PlacementLocalServer:
 		// There is no endpoint to configure: mavor starts the child and the
@@ -344,9 +372,29 @@ func FactoryFor(cfg config.Config, res Resolution, logger *slog.Logger) (Transcr
 			Prompt: prompt,
 			Logger: logger,
 		})
-		return WrapChunking(st, cfg.Advanced.Chunking, logger), nil
+		return wrapChunkingWithScratch(st, chunking, opts.ScratchDir, logger), nil
 
 	default:
-		return newSherpaTranscriber(cfg, logger)
+		t, err := newSherpaTranscriber(cfg, logger)
+		if err != nil {
+			return nil, err
+		}
+		if st, ok := t.(*SherpaTranscriber); ok && chunking != "" {
+			st.Chunking = chunking
+		}
+		return t, nil
 	}
+}
+
+func wrapChunkingWithScratch(wrapped Transcriber, mode, scratchDir string, logger *slog.Logger) Transcriber {
+	t := WrapChunking(wrapped, mode, logger)
+	if scratchDir != "" {
+		switch ct := t.(type) {
+		case *ChunkingTranscriber:
+			ct.ScratchDir = scratchDir
+		case *chunkingStreamTranscriber:
+			ct.ScratchDir = scratchDir
+		}
+	}
+	return t
 }

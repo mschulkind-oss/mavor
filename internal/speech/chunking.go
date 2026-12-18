@@ -124,13 +124,14 @@ func StitchOverlappingTexts(t1, t2 string) string {
 // ChunkingTranscriber wraps a Transcriber and segments audio longer than
 // DefaultMaxChunkDuration to avoid Whisper's 30-second window truncation.
 type ChunkingTranscriber struct {
-	wrapped  Transcriber
-	mode     string
-	logger   *slog.Logger
-	maxChunk time.Duration
-	minChunk time.Duration
-	window   time.Duration
-	overlap  time.Duration
+	wrapped    Transcriber
+	mode       string
+	logger     *slog.Logger
+	maxChunk   time.Duration
+	minChunk   time.Duration
+	window     time.Duration
+	overlap    time.Duration
+	ScratchDir string
 }
 
 // WrapChunking wraps a Transcriber with chunking if mode is not "off".
@@ -266,12 +267,28 @@ func (c *ChunkingTranscriber) transcribeAuto(ctx context.Context, wavPath string
 	return c.transcribeSlicesAndJoin(ctx, wavPath, slices)
 }
 
-func (c *ChunkingTranscriber) transcribeSlices(ctx context.Context, wavPath string, slices []audio.AudioSlice) ([]string, error) {
-	var texts []string
-	tmpDir, err := config.SelectScratchDir(config.MinScratchBytes)
-	if err != nil {
+func (c *ChunkingTranscriber) sliceScratchDir(wavPath string) (dir string, cleanup func(), err error) {
+	if c.ScratchDir != "" {
+		tmpDir, mkErr := os.MkdirTemp(c.ScratchDir, "mavor-chunk-*")
+		if mkErr != nil {
+			return "", func() {}, fmt.Errorf("speech: create chunk scratch dir: %w", mkErr)
+		}
+		return tmpDir, func() { _ = os.RemoveAll(tmpDir) }, nil
+	}
+	tmpDir, selErr := config.SelectScratchDir(config.MinScratchBytes)
+	if selErr != nil {
 		tmpDir = filepath.Dir(wavPath)
 	}
+	return tmpDir, func() {}, nil
+}
+
+func (c *ChunkingTranscriber) transcribeSlices(ctx context.Context, wavPath string, slices []audio.AudioSlice) ([]string, error) {
+	var texts []string
+	tmpDir, cleanup, err := c.sliceScratchDir(wavPath)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
 
 	for i, sl := range slices {
 		if err := ctx.Err(); err != nil {
@@ -318,6 +335,100 @@ func (c *ChunkingTranscriber) transcribeSlicesAndJoin(ctx context.Context, wavPa
 	}
 	joined := strings.Join(nonEmpties, " ")
 	return output.CleanText(joined), nil
+}
+
+// TranscribeWords implements WordTranscriber by segmenting long audio using
+// the configured chunking mode and stitching chunk Results via StitchWordChunks.
+func (c *ChunkingTranscriber) TranscribeWords(ctx context.Context, wavPath string) (Result, error) {
+	wt, ok := c.wrapped.(WordTranscriber)
+	if !ok {
+		return Result{}, fmt.Errorf("speech: underlying transcriber %T does not support word timestamps", c.wrapped)
+	}
+
+	info, err := audio.InspectWAV(wavPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: inspect wav %s: %w", wavPath, err)
+	}
+	if info.DataBytes == 0 {
+		return Result{Words: []Word{}}, nil
+	}
+
+	dur := info.Duration
+	if dur <= c.maxChunk || c.mode == "off" {
+		return wt.TranscribeWords(ctx, wavPath)
+	}
+
+	if err := validatePCM16kMonoWAV("chunking", info); err != nil {
+		return Result{}, err
+	}
+
+	c.logger.Info("speech: audio exceeds chunk threshold (words) — segmenting",
+		"duration", dur, "max_chunk", c.maxChunk, "mode", c.mode)
+
+	var slices []audio.AudioSlice
+	switch c.mode {
+	case "overlap":
+		slices = audio.OverlapSlices(dur, c.window, c.overlap)
+	case "vad":
+		splits, err := audio.FindSilenceSplitPoints(wavPath, c.minChunk, c.maxChunk, 0)
+		if err != nil || len(splits) == 0 {
+			c.logger.Warn("speech: VAD split points not found, falling back to unchunked", "err", err)
+			return wt.TranscribeWords(ctx, wavPath)
+		}
+		slices = audio.SilenceSlices(dur, splits)
+	default: // "auto", "hybrid"
+		splits, err := audio.FindSilenceSplitPoints(wavPath, c.minChunk, c.maxChunk, 0)
+		if err != nil || len(splits) == 0 {
+			c.logger.Info("speech: no VAD silence splits found, using overlapping windows")
+			slices = audio.OverlapSlices(dur, c.window, c.overlap)
+		} else {
+			slices = audio.SilenceSlices(dur, splits)
+		}
+	}
+
+	return c.transcribeWordSlices(ctx, wt, wavPath, slices, dur.Seconds())
+}
+
+func (c *ChunkingTranscriber) transcribeWordSlices(ctx context.Context, wt WordTranscriber, wavPath string, slices []audio.AudioSlice, totalDurSec float64) (Result, error) {
+	tmpDir, cleanup, err := c.sliceScratchDir(wavPath)
+	if err != nil {
+		return Result{}, err
+	}
+	defer cleanup()
+
+	chunks := make([]WordChunk, 0, len(slices))
+	for i, sl := range slices {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
+		chunkPath := filepath.Join(tmpDir, fmt.Sprintf("mavor-chunk-%d-%d.wav", time.Now().UnixNano(), i))
+		if err := audio.SliceWAV(wavPath, chunkPath, sl.StartSample, sl.EndSample); err != nil {
+			_ = os.Remove(chunkPath)
+			return Result{}, fmt.Errorf("speech: slice %d failed: %w", i, err)
+		}
+
+		c.logger.Info("speech: transcribing audio chunk (words)",
+			"chunk_idx", i,
+			"chunk_count", len(slices),
+			"start", sl.StartTime,
+			"end", sl.EndTime,
+			"duration", sl.EndTime-sl.StartTime,
+		)
+
+		res, err := wt.TranscribeWords(ctx, chunkPath)
+		_ = os.Remove(chunkPath)
+		_ = os.Remove(chunkPath + ".txt")
+		if err != nil {
+			return Result{}, fmt.Errorf("speech: transcribe chunk %d: %w", i, err)
+		}
+		chunks = append(chunks, WordChunk{
+			StartSec: sl.StartTime.Seconds(),
+			EndSec:   sl.EndTime.Seconds(),
+			Result:   res,
+		})
+	}
+
+	return StitchWordChunks(chunks, totalDurSec), nil
 }
 
 // Unwrap returns the underlying Transcriber if t is wrapped in a ChunkingTranscriber.

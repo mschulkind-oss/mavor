@@ -15,8 +15,11 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mschulkind-oss/mavor/internal/audio"
 )
 
 type Transcriber interface {
@@ -82,6 +85,32 @@ func DefaultCommandWithOpts(ctx context.Context, model, wavPath string, opts Whi
 	return exec.CommandContext(ctx, "whisper-cli", args...)
 }
 
+// WordCommandWithOpts builds the whisper-cli invocation for word-level
+// timestamps:
+//
+//	whisper-cli -m <model> -f <wav> -ojf -sow -np -of <outPrefix>
+//
+// It omits -nt so token-level offsets and probabilities are written to
+// <outPrefix>.json.
+func WordCommandWithOpts(ctx context.Context, model, wavPath, outPrefix string, opts WhisperOpts) *exec.Cmd {
+	args := []string{
+		"-m", model,
+		"-f", wavPath,
+		"-ojf", "-sow", "-np",
+		"-of", outPrefix,
+	}
+	if opts.Threads > 0 {
+		args = append(args, "-t", fmt.Sprint(opts.Threads))
+	}
+	if opts.NoGPU {
+		args = append(args, "-ng")
+	}
+	if opts.Prompt != "" {
+		args = append(args, "--prompt", opts.Prompt)
+	}
+	return exec.CommandContext(ctx, "whisper-cli", args...)
+}
+
 type WhisperCli struct {
 	ModelPath string
 	Threads   int
@@ -93,8 +122,13 @@ type WhisperCli struct {
 	// --prompt flag; see speech.WhisperPrompt.
 	Prompt string
 
-	Build  CommandFunc
-	Logger *slog.Logger
+	// ScratchDir is the parent directory for per-call temporary output
+	// directories used by TranscribeWords. Empty uses os.TempDir().
+	ScratchDir string
+
+	Build     CommandFunc
+	WordBuild func(ctx context.Context, model, wavPath, outPrefix string) *exec.Cmd
+	Logger    *slog.Logger
 }
 
 func NewWhisperCli(modelPath string) *WhisperCli {
@@ -164,6 +198,96 @@ func (w *WhisperCli) Transcribe(ctx context.Context, wavPath string) (string, er
 		"text_preview", truncate(text, 200),
 	)
 	return text, nil
+}
+
+func validatePCM16kMonoWAV(caller string, info audio.WAVInfo) error {
+	if info.AudioFormat != 1 || info.Channels != 1 || info.SampleRate != 16000 || info.BitsPerSample != 16 {
+		return fmt.Errorf(
+			"speech: %s requires a 16 kHz mono 16-bit PCM WAV (got %d Hz, %d ch, %d-bit format %d)",
+			caller, info.SampleRate, info.Channels, info.BitsPerSample, info.AudioFormat,
+		)
+	}
+	return nil
+}
+
+// TranscribeWords runs whisper-cli with full JSON token output (-ojf -sow -np
+// -of <scratchDir>/out) and returns word-level timestamps and probabilities.
+// It requires a 16 kHz mono 16-bit PCM WAV and cleans up its per-call temp dir.
+func (w *WhisperCli) TranscribeWords(ctx context.Context, wavPath string) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	info, err := audio.InspectWAV(wavPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: whisper: %w", err)
+	}
+	if err := validatePCM16kMonoWAV("whisper.cpp", info); err != nil {
+		return Result{}, err
+	}
+	if info.DataBytes == 0 {
+		return Result{Words: []Word{}}, nil
+	}
+
+	log := w.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	tmpDir, err := os.MkdirTemp(w.ScratchDir, "mavor-whisper-*")
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: whisper create scratch dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	outPrefix := filepath.Join(tmpDir, "out")
+	var cmd *exec.Cmd
+	if w.WordBuild != nil {
+		cmd = w.WordBuild(ctx, w.ModelPath, wavPath, outPrefix)
+	} else {
+		cmd = WordCommandWithOpts(ctx, w.ModelPath, wavPath, outPrefix, WhisperOpts{
+			Threads: w.Threads,
+			NoGPU:   w.NoGPU,
+			Prompt:  w.Prompt,
+		})
+	}
+
+	wavSize := int64(-1)
+	if fi, err := os.Stat(wavPath); err == nil {
+		wavSize = fi.Size()
+	}
+	log.Info("speech: launching whisper-cli (words)",
+		"argv", cmd.Args,
+		"model", w.ModelPath,
+		"wav", wavPath,
+		"wav_size", wavSize,
+	)
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+	exitCode := 0
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		exitCode = exitErr.ExitCode()
+	}
+	log.Info("speech: whisper-cli (words) exited",
+		"exit_code", exitCode,
+		"err", fmt.Sprint(err),
+		"duration_ms", elapsed.Milliseconds(),
+		"combined_output", truncate(string(out), 4000),
+	)
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: whisper-cli: %w (output: %s)", err, strings.TrimSpace(string(out)))
+	}
+
+	jsonPath := outPrefix + ".json"
+	body, err := os.ReadFile(jsonPath)
+	if err != nil {
+		log.Error("speech: whisper word json missing", "path", jsonPath, "err", err)
+		return Result{}, fmt.Errorf("speech: read whisper json %s: %w", jsonPath, err)
+	}
+
+	return ParseWhisperFullJSON(body, info.Duration.Seconds())
 }
 
 func truncate(s string, n int) string {

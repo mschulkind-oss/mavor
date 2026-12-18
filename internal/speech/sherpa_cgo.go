@@ -36,23 +36,31 @@ type cgoOfflineRecognizer struct {
 }
 
 func (r *cgoOfflineRecognizer) DecodeAudio(ctx context.Context, sampleRate int, samples []float32) (string, error) {
-	if err := ctx.Err(); err != nil {
+	res, err := r.DecodeAudioWords(ctx, sampleRate, samples)
+	if err != nil {
 		return "", err
 	}
+	return res.Text, nil
+}
+
+func (r *cgoOfflineRecognizer) DecodeAudioWords(ctx context.Context, sampleRate int, samples []float32) (SherpaTokenResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SherpaTokenResult{}, err
+	}
 	if len(samples) == 0 {
-		return "", nil
+		return SherpaTokenResult{}, nil
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.impl == nil {
-		return "", fmt.Errorf("speech: sherpa offline recognizer is closed")
+		return SherpaTokenResult{}, fmt.Errorf("speech: sherpa offline recognizer is closed")
 	}
 
 	stream := sherpa_onnx.NewOfflineStream(r.impl)
 	if stream == nil {
-		return "", fmt.Errorf("speech: failed to create sherpa offline stream")
+		return SherpaTokenResult{}, fmt.Errorf("speech: failed to create sherpa offline stream")
 	}
 	defer sherpa_onnx.DeleteOfflineStream(stream)
 
@@ -61,9 +69,15 @@ func (r *cgoOfflineRecognizer) DecodeAudio(ctx context.Context, sampleRate int, 
 
 	res := stream.GetResult()
 	if res == nil {
-		return "", nil
+		return SherpaTokenResult{}, nil
 	}
-	return res.Text, nil
+	return SherpaTokenResult{
+		Text:       res.Text,
+		Tokens:     res.Tokens,
+		Timestamps: res.Timestamps,
+		Durations:  res.Durations,
+		YsLogProbs: res.YsLogProbs,
+	}, nil
 }
 
 func (r *cgoOfflineRecognizer) Close() error {
@@ -132,23 +146,31 @@ func feedTailPadding(stream *sherpa_onnx.OnlineStream, sampleRate int) {
 }
 
 func (r *cgoOnlineRecognizer) DecodeAudio(ctx context.Context, sampleRate int, samples []float32) (string, error) {
-	if err := ctx.Err(); err != nil {
+	res, err := r.DecodeAudioWords(ctx, sampleRate, samples)
+	if err != nil {
 		return "", err
 	}
+	return res.Text, nil
+}
+
+func (r *cgoOnlineRecognizer) DecodeAudioWords(ctx context.Context, sampleRate int, samples []float32) (SherpaTokenResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SherpaTokenResult{}, err
+	}
 	if len(samples) == 0 {
-		return "", nil
+		return SherpaTokenResult{}, nil
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.impl == nil {
-		return "", fmt.Errorf("speech: sherpa online recognizer is closed")
+		return SherpaTokenResult{}, fmt.Errorf("speech: sherpa online recognizer is closed")
 	}
 
 	stream := sherpa_onnx.NewOnlineStream(r.impl)
 	if stream == nil {
-		return "", fmt.Errorf("speech: failed to create sherpa online stream")
+		return SherpaTokenResult{}, fmt.Errorf("speech: failed to create sherpa online stream")
 	}
 	defer sherpa_onnx.DeleteOnlineStream(stream)
 
@@ -158,16 +180,20 @@ func (r *cgoOnlineRecognizer) DecodeAudio(ctx context.Context, sampleRate int, s
 
 	for r.impl.IsReady(stream) {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return SherpaTokenResult{}, err
 		}
 		r.impl.Decode(stream)
 	}
 
 	res := r.impl.GetResult(stream)
 	if res == nil {
-		return "", nil
+		return SherpaTokenResult{}, nil
 	}
-	return strings.TrimSpace(res.Text), nil
+	return SherpaTokenResult{
+		Text:       strings.TrimSpace(res.Text),
+		Tokens:     res.Tokens,
+		Timestamps: res.Timestamps,
+	}, nil
 }
 
 func (r *cgoOnlineRecognizer) StartStream(ctx context.Context) error {

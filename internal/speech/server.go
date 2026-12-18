@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mschulkind-oss/mavor/internal/audio"
 )
 
 // ServerTranscriber sends audio recordings to a warm local whisper-server or OpenAI-compatible
@@ -84,34 +86,42 @@ func (s *ServerTranscriber) Transcribe(ctx context.Context, wavPath string) (str
 	return runSupervisedWithGPUFallback(ctx, wavPath, s.Supervisor, s.transcribeOnce)
 }
 
-func runSupervisedWithGPUFallback(
+// TranscribeWords sends the WAV file at wavPath to the server requesting
+// verbose_json with word-level timestamps, failing loudly if the server omits
+// word or token timings.
+func (s *ServerTranscriber) TranscribeWords(ctx context.Context, wavPath string) (Result, error) {
+	return runSupervisedWithGPUFallback(ctx, wavPath, s.Supervisor, s.transcribeWordsOnce)
+}
+
+func runSupervisedWithGPUFallback[T any](
 	ctx context.Context,
 	wavPath string,
 	sup *Supervisor,
-	once func(context.Context, string) (string, error),
-) (string, error) {
+	once func(context.Context, string) (T, error),
+) (T, error) {
+	var zero T
 	gpu := sup != nil && sup.GPUEnabled()
-	text, err := once(ctx, wavPath)
+	res, err := once(ctx, wavPath)
 	var serverErr *inferenceServerError
 	if err == nil || sup == nil || ctx.Err() != nil ||
 		!errors.As(err, &serverErr) || !sup.CPUFallbackAllowed() || !sup.GPUEnabled() {
 		if err != nil && gpu && sup != nil && sup.GPUEnabled() && ctx.Err() == nil && errors.As(err, &serverErr) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			if _, wavErr := readFinalPCM(wavPath); wavErr == nil {
-				return text, &GPURequestError{Err: err}
+				return res, &GPURequestError{Err: err}
 			}
 		}
-		return text, err
+		return res, err
 	}
 	if cpuErr := sup.FallbackToCPU(ctx, err); cpuErr != nil {
-		return "", errors.Join(err, cpuErr)
+		return zero, errors.Join(err, cpuErr)
 	}
 	// Nothing has been emitted yet. Replay the same WAV, not preview text or
 	// a new recording, and never recursively retry a failed CPU request.
-	text, cpuErr := once(ctx, wavPath)
+	res, cpuErr := once(ctx, wavPath)
 	if cpuErr != nil {
-		return "", errors.Join(err, cpuErr)
+		return zero, errors.Join(err, cpuErr)
 	}
-	return text, nil
+	return res, nil
 }
 
 // inferenceServerError distinguishes transport/server failures from local file
@@ -121,120 +131,17 @@ type inferenceServerError struct{ err error }
 func (e *inferenceServerError) Error() string { return e.err.Error() }
 func (e *inferenceServerError) Unwrap() error { return e.err }
 
+type serverFormField struct {
+	key   string
+	value string
+}
+
 func (s *ServerTranscriber) transcribeOnce(ctx context.Context, wavPath string) (string, error) {
-	log := s.Logger
-	if log == nil {
-		log = slog.Default()
-	}
-
-	// Auto-start supervisor if supervised server is not running
-	if s.Supervisor != nil && !s.Supervisor.IsRunning() {
-		log.Info("speech: server not running; starting via supervisor")
-		if err := s.Supervisor.Start(ctx); err != nil {
-			return "", fmt.Errorf("speech: start server: %w", err)
-		}
-	}
-
-	file, err := os.Open(wavPath)
+	respBytes, err := s.postTranscription(ctx, wavPath, []serverFormField{
+		{key: "response_format", value: "json"},
+	})
 	if err != nil {
-		return "", fmt.Errorf("speech: server: open wav %s: %w", wavPath, err)
-	}
-	defer file.Close()
-
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-
-	part, err := writer.CreateFormFile("file", filepath.Base(wavPath))
-	if err != nil {
-		return "", fmt.Errorf("speech: server: create form file: %w", err)
-	}
-	if _, err := io.Copy(part, file); err != nil {
-		return "", fmt.Errorf("speech: server: copy audio data: %w", err)
-	}
-
-	if s.Model != "" {
-		if err := writer.WriteField("model", s.Model); err != nil {
-			return "", fmt.Errorf("speech: server: write model field: %w", err)
-		}
-	}
-	if s.Prompt != "" {
-		if err := writer.WriteField("prompt", s.Prompt); err != nil {
-			return "", fmt.Errorf("speech: server: write prompt field: %w", err)
-		}
-	}
-	if err := writer.WriteField("response_format", "json"); err != nil {
-		return "", fmt.Errorf("speech: server: write response_format field: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("speech: server: close multipart writer: %w", err)
-	}
-
-	client := s.client()
-	contentType := writer.FormDataContentType()
-	payload := body.Bytes()
-
-	// Two families of server answer this call on two different paths, and
-	// nothing in the endpoint says which one is listening: whisper.cpp serves
-	// /inference, everything OpenAI-compatible serves /v1/audio/transcriptions.
-	// Try in turn and keep the one that answers.
-	candidates := s.candidateURLs()
-	var respBytes []byte
-	var lastStatus int
-	for i, reqURL := range candidates {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payload))
-		if err != nil {
-			return "", fmt.Errorf("speech: server: new request: %w", err)
-		}
-		req.Header.Set("Content-Type", contentType)
-		req.Header.Set("Accept", "application/json, text/plain, */*")
-
-		log.Info("speech: sending transcription request to server",
-			"endpoint", s.Endpoint,
-			"url", reqURL,
-			"model", s.Model,
-			"wav", wavPath,
-			"body_bytes", len(payload),
-		)
-
-		start := time.Now()
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", &inferenceServerError{err: fmt.Errorf("speech: server request failed: %w", err)}
-		}
-		elapsed := time.Since(start)
-		respBytes, err = io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-				return "", fmt.Errorf("speech: rejected request %d: read response: %w", resp.StatusCode, err)
-			}
-			return "", &inferenceServerError{err: fmt.Errorf("speech: server: read response: %w", err)}
-		}
-		lastStatus = resp.StatusCode
-
-		log.Info("speech: server response received",
-			"status", resp.StatusCode,
-			"duration_ms", elapsed.Milliseconds(),
-			"body_len", len(respBytes),
-		)
-
-		if wrongPath(resp.StatusCode) && i < len(candidates)-1 {
-			log.Info("speech: server does not serve this path; trying the next one",
-				"url", reqURL, "status", resp.StatusCode)
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			err := fmt.Errorf("speech: server returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
-			if resp.StatusCode >= 500 {
-				return "", &inferenceServerError{err: err}
-			}
-			return "", err
-		}
-		s.rememberURL(reqURL)
-		break
-	}
-	if lastStatus == 0 {
-		return "", errors.New("speech: server: no endpoint to send the request to")
+		return "", err
 	}
 
 	// Try unmarshaling OpenAI-format JSON response
@@ -253,6 +160,155 @@ func (s *ServerTranscriber) transcribeOnce(ctx context.Context, wavPath string) 
 
 	// Fall back to plain text response
 	return strings.TrimSpace(string(respBytes)), nil
+}
+
+func (s *ServerTranscriber) transcribeWordsOnce(ctx context.Context, wavPath string) (Result, error) {
+	info, err := audio.InspectWAV(wavPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: server: %w", err)
+	}
+	if info.DataBytes == 0 {
+		return Result{Words: []Word{}}, nil
+	}
+
+	respBytes, err := s.postTranscription(ctx, wavPath, []serverFormField{
+		{key: "response_format", value: "verbose_json"},
+		{key: "timestamp_granularities[]", value: "word"},
+	})
+	if err != nil {
+		return Result{}, err
+	}
+
+	var errResp struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(respBytes, &errResp); err == nil {
+		if len(errResp.Error) > 0 && string(errResp.Error) != "null" {
+			return Result{}, fmt.Errorf("speech: server error: %s", string(errResp.Error))
+		}
+	}
+
+	return ParseServerVerboseJSON(respBytes, info.Duration.Seconds())
+}
+
+func (s *ServerTranscriber) postTranscription(ctx context.Context, wavPath string, fields []serverFormField) ([]byte, error) {
+	log := s.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	// Auto-start supervisor if supervised server is not running
+	if s.Supervisor != nil && !s.Supervisor.IsRunning() {
+		log.Info("speech: server not running; starting via supervisor")
+		if err := s.Supervisor.Start(ctx); err != nil {
+			return nil, fmt.Errorf("speech: start server: %w", err)
+		}
+	}
+
+	file, err := os.Open(wavPath)
+	if err != nil {
+		return nil, fmt.Errorf("speech: server: open wav %s: %w", wavPath, err)
+	}
+	defer file.Close()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	part, err := writer.CreateFormFile("file", filepath.Base(wavPath))
+	if err != nil {
+		return nil, fmt.Errorf("speech: server: create form file: %w", err)
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		return nil, fmt.Errorf("speech: server: copy audio data: %w", err)
+	}
+
+	if s.Model != "" {
+		if err := writer.WriteField("model", s.Model); err != nil {
+			return nil, fmt.Errorf("speech: server: write model field: %w", err)
+		}
+	}
+	if s.Prompt != "" {
+		if err := writer.WriteField("prompt", s.Prompt); err != nil {
+			return nil, fmt.Errorf("speech: server: write prompt field: %w", err)
+		}
+	}
+	for _, f := range fields {
+		if err := writer.WriteField(f.key, f.value); err != nil {
+			return nil, fmt.Errorf("speech: server: write %s field: %w", f.key, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("speech: server: close multipart writer: %w", err)
+	}
+
+	client := s.client()
+	contentType := writer.FormDataContentType()
+	payload := body.Bytes()
+
+	// Two families of server answer this call on two different paths, and
+	// nothing in the endpoint says which one is listening: whisper.cpp serves
+	// /inference, everything OpenAI-compatible serves /v1/audio/transcriptions.
+	// Try in turn and keep the one that answers.
+	candidates := s.candidateURLs()
+	var respBytes []byte
+	var lastStatus int
+	for i, reqURL := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("speech: server: new request: %w", err)
+		}
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+
+		log.Info("speech: sending transcription request to server",
+			"endpoint", s.Endpoint,
+			"url", reqURL,
+			"model", s.Model,
+			"wav", wavPath,
+			"body_bytes", len(payload),
+		)
+
+		start := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, &inferenceServerError{err: fmt.Errorf("speech: server request failed: %w", err)}
+		}
+		elapsed := time.Since(start)
+		respBytes, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+				return nil, fmt.Errorf("speech: rejected request %d: read response: %w", resp.StatusCode, err)
+			}
+			return nil, &inferenceServerError{err: fmt.Errorf("speech: server: read response: %w", err)}
+		}
+		lastStatus = resp.StatusCode
+
+		log.Info("speech: server response received",
+			"status", resp.StatusCode,
+			"duration_ms", elapsed.Milliseconds(),
+			"body_len", len(respBytes),
+		)
+
+		if wrongPath(resp.StatusCode) && i < len(candidates)-1 {
+			log.Info("speech: server does not serve this path; trying the next one",
+				"url", reqURL, "status", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			err := fmt.Errorf("speech: server returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			if resp.StatusCode >= 500 {
+				return nil, &inferenceServerError{err: err}
+			}
+			return nil, err
+		}
+		s.rememberURL(reqURL)
+		break
+	}
+	if lastStatus == 0 {
+		return nil, errors.New("speech: server: no endpoint to send the request to")
+	}
+	return respBytes, nil
 }
 
 // knownPaths are the two request paths a transcription server answers on.

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mschulkind-oss/mavor/internal/audio"
 	"github.com/mschulkind-oss/mavor/internal/config"
 	"github.com/mschulkind-oss/mavor/internal/models"
 )
@@ -213,6 +214,22 @@ type SherpaRecognizer interface {
 	Close() error
 }
 
+// SherpaTokenResult holds the raw token-level output from a sherpa-onnx
+// recognizer (offline or online).
+type SherpaTokenResult struct {
+	Text       string
+	Tokens     []string
+	Timestamps []float32
+	Durations  []float32
+	YsLogProbs []float32
+}
+
+// SherpaWordRecognizer is an optional interface implemented by SherpaRecognizer
+// backends that can return token-level timing results.
+type SherpaWordRecognizer interface {
+	DecodeAudioWords(ctx context.Context, sampleRate int, samples []float32) (SherpaTokenResult, error)
+}
+
 // SherpaStreamRecognizer is an optional interface implemented by recognizers that support chunk streaming.
 type SherpaStreamRecognizer interface {
 	StartStream(ctx context.Context) error
@@ -255,6 +272,10 @@ type SherpaTranscriber struct {
 	Streaming               bool
 	SherpaOnlineConfig      SherpaOnlineConfig
 	OnlineRecognizerBuilder OnlineRecognizerBuilderFunc
+
+	// Chunking controls in-memory segmentation for TranscribeWords
+	// ("auto", "vad", "overlap", or "off"). Empty defaults to "auto".
+	Chunking string
 
 	mu      sync.Mutex
 	started bool
@@ -478,6 +499,260 @@ func (s *SherpaTranscriber) Transcribe(ctx context.Context, wavPath string) (str
 	)
 
 	return trimmed, nil
+}
+
+// TranscribeWords reads the audio file at wavPath, runs in-memory chunking if
+// configured and longer than DefaultMaxChunkDuration, and returns word-level
+// timestamps and optional probabilities.
+func (s *SherpaTranscriber) TranscribeWords(ctx context.Context, wavPath string) (Result, error) {
+	log := s.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	s.mu.Lock()
+	if !s.started || s.Recognizer == nil {
+		s.mu.Unlock()
+		if err := s.Start(ctx); err != nil {
+			return Result{}, err
+		}
+		s.mu.Lock()
+	}
+	rec := s.Recognizer
+	s.mu.Unlock()
+
+	wordRec, ok := rec.(SherpaWordRecognizer)
+	if !ok {
+		return Result{}, fmt.Errorf("speech: sherpa recognizer %T does not support word timestamps", rec)
+	}
+
+	sampleRate, samples, err := ReadWAVAudio(wavPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("speech: read wav %s: %w", wavPath, err)
+	}
+	if len(samples) == 0 || sampleRate <= 0 {
+		return Result{Words: []Word{}}, nil
+	}
+
+	durationSec := float64(len(samples)) / float64(sampleRate)
+	mode := strings.ToLower(strings.TrimSpace(s.Chunking))
+	if mode == "" {
+		mode = "auto"
+	}
+
+	log.Info("speech: running sherpa word inference",
+		"wav", wavPath,
+		"sample_rate", sampleRate,
+		"sample_count", len(samples),
+		"duration_sec", fmt.Sprintf("%.2f", durationSec),
+		"chunking", mode,
+	)
+
+	if durationSec <= DefaultMaxChunkDuration.Seconds() || mode == "off" {
+		tokRes, err := wordRec.DecodeAudioWords(ctx, sampleRate, samples)
+		if err != nil {
+			return Result{}, fmt.Errorf("speech: sherpa decode %s: %w", wavPath, err)
+		}
+		words := AggregateSherpaTokensToWords(tokRes.Tokens, tokRes.Timestamps, tokRes.Durations, tokRes.YsLogProbs, durationSec)
+		return Result{
+			Text:  joinWordTexts(words),
+			Words: words,
+		}, nil
+	}
+
+	var slices [][2]int
+	switch mode {
+	case "overlap":
+		slices = sherpaOverlapSlices(len(samples), sampleRate, DefaultSlidingWindowDuration, DefaultOverlapDuration)
+	case "vad":
+		slices = sherpaSilenceSlices(samples, sampleRate, DefaultMinChunkDuration, DefaultMaxChunkDuration, audio.SpeechRMSThreshold)
+		if len(slices) == 0 {
+			slices = [][2]int{{0, len(samples)}}
+		}
+	default: // "auto"
+		slices = sherpaSilenceSlices(samples, sampleRate, DefaultMinChunkDuration, DefaultMaxChunkDuration, audio.SpeechRMSThreshold)
+		if len(slices) == 0 {
+			slices = sherpaOverlapSlices(len(samples), sampleRate, DefaultSlidingWindowDuration, DefaultOverlapDuration)
+		}
+	}
+
+	chunks := make([]WordChunk, 0, len(slices))
+	for i, sl := range slices {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
+		startSample, endSample := sl[0], sl[1]
+		if endSample <= startSample {
+			continue
+		}
+		chunkDur := float64(endSample-startSample) / float64(sampleRate)
+		tokRes, err := wordRec.DecodeAudioWords(ctx, sampleRate, samples[startSample:endSample])
+		if err != nil {
+			return Result{}, fmt.Errorf("speech: sherpa decode chunk %d of %s: %w", i, wavPath, err)
+		}
+		words := AggregateSherpaTokensToWords(tokRes.Tokens, tokRes.Timestamps, tokRes.Durations, tokRes.YsLogProbs, chunkDur)
+		chunks = append(chunks, WordChunk{
+			StartSec: float64(startSample) / float64(sampleRate),
+			EndSec:   float64(endSample) / float64(sampleRate),
+			Result: Result{
+				Text:  joinWordTexts(words),
+				Words: words,
+			},
+		})
+	}
+
+	return StitchWordChunks(chunks, durationSec), nil
+}
+
+func sherpaSilenceSlices(samples []float32, sampleRate int, minChunk, maxChunk time.Duration, threshold float64) [][2]int {
+	if sampleRate <= 0 || len(samples) == 0 {
+		return nil
+	}
+	if threshold <= 0 {
+		threshold = audio.SpeechRMSThreshold
+	}
+	frameSamples := int(time.Duration(sampleRate) * audio.FrameDuration / time.Second)
+	if frameSamples <= 0 {
+		frameSamples = 1
+	}
+	numFrames := len(samples) / frameSamples
+	if numFrames == 0 {
+		return nil
+	}
+
+	frameRMS := make([]float64, numFrames)
+	for f := 0; f < numFrames; f++ {
+		off := f * frameSamples
+		var sumSq float64
+		for _, s := range samples[off : off+frameSamples] {
+			v := float64(s)
+			sumSq += v * v
+		}
+		frameRMS[f] = math.Sqrt(sumSq / float64(frameSamples))
+	}
+
+	totalDur := time.Duration(float64(len(samples)) / float64(sampleRate) * float64(time.Second))
+	var splitSamples []int
+	curStart := time.Duration(0)
+
+	for curStart+maxChunk < totalDur {
+		searchStart := curStart + minChunk
+		searchEnd := curStart + maxChunk
+		if searchEnd > totalDur {
+			searchEnd = totalDur
+		}
+
+		startFrame := int(searchStart / audio.FrameDuration)
+		endFrame := int(searchEnd / audio.FrameDuration)
+		if startFrame >= len(frameRMS) {
+			break
+		}
+		if endFrame > len(frameRMS) {
+			endFrame = len(frameRMS)
+		}
+		if startFrame >= endFrame {
+			startFrame = endFrame - 1
+			if startFrame < 0 {
+				startFrame = 0
+			}
+		}
+
+		bestFrame := -1
+		minRMS := math.MaxFloat64
+		longestRunStart := -1
+		longestRunLen := 0
+		curRunStart := -1
+		curRunLen := 0
+
+		for i := startFrame; i < endFrame; i++ {
+			rms := frameRMS[i]
+			if rms < minRMS {
+				minRMS = rms
+				bestFrame = i
+			}
+			if rms < threshold {
+				if curRunStart == -1 {
+					curRunStart = i
+					curRunLen = 1
+				} else {
+					curRunLen++
+				}
+				if curRunLen > longestRunLen {
+					longestRunLen = curRunLen
+					longestRunStart = curRunStart
+				}
+			} else {
+				curRunStart = -1
+				curRunLen = 0
+			}
+		}
+
+		splitFrame := bestFrame
+		if longestRunLen >= 3 {
+			splitFrame = longestRunStart + longestRunLen/2
+		}
+
+		splitSample := splitFrame * frameSamples
+		splitTime := time.Duration(splitFrame) * audio.FrameDuration
+		if splitTime <= curStart || (len(splitSamples) > 0 && splitSample <= splitSamples[len(splitSamples)-1]) {
+			splitTime = curStart + maxChunk
+			splitSample = int(splitTime.Seconds() * float64(sampleRate))
+		}
+		if splitSample >= len(samples) {
+			break
+		}
+		splitSamples = append(splitSamples, splitSample)
+		curStart = splitTime
+	}
+
+	if len(splitSamples) == 0 {
+		return nil
+	}
+
+	slices := make([][2]int, 0, len(splitSamples)+1)
+	prev := 0
+	for _, sp := range splitSamples {
+		if sp > prev {
+			slices = append(slices, [2]int{prev, sp})
+			prev = sp
+		}
+	}
+	if prev < len(samples) {
+		slices = append(slices, [2]int{prev, len(samples)})
+	}
+	return slices
+}
+
+func sherpaOverlapSlices(totalSamples, sampleRate int, window, overlap time.Duration) [][2]int {
+	if totalSamples <= 0 || sampleRate <= 0 {
+		return nil
+	}
+	winSamples := int(window.Seconds() * float64(sampleRate))
+	ovSamples := int(overlap.Seconds() * float64(sampleRate))
+	if winSamples <= 0 || winSamples >= totalSamples {
+		return [][2]int{{0, totalSamples}}
+	}
+	step := winSamples - ovSamples
+	if step <= 0 {
+		step = winSamples
+	}
+
+	var slices [][2]int
+	for start := 0; start < totalSamples; start += step {
+		end := start + winSamples
+		if end > totalSamples {
+			end = totalSamples
+		}
+		slices = append(slices, [2]int{start, end})
+		if end == totalSamples {
+			break
+		}
+	}
+	return slices
 }
 
 // ResolveSherpaModelDir locates the model directory according to standard resolution order:
@@ -1315,17 +1590,19 @@ func ReadWAVAudio(wavPath string) (int, []float32, error) {
 
 // MockSherpaRecognizer is a mock implementation of SherpaRecognizer for unit tests.
 type MockSherpaRecognizer struct {
-	Text           string
-	Err            error
-	CloseErr       error
-	LastSampleRate int
-	LastSamples    []float32
-	Closed         bool
-	DecodeFunc     func(ctx context.Context, sampleRate int, samples []float32) (string, error)
-	StreamPartials []string
-	StreamFinal    string
-	streamIdx      int
-	FeedFn         func(ctx context.Context, chunk []byte) (string, error)
+	Text            string
+	Err             error
+	CloseErr        error
+	LastSampleRate  int
+	LastSamples     []float32
+	Closed          bool
+	DecodeFunc      func(ctx context.Context, sampleRate int, samples []float32) (string, error)
+	TokenResult     SherpaTokenResult
+	DecodeWordsFunc func(ctx context.Context, sampleRate int, samples []float32) (SherpaTokenResult, error)
+	StreamPartials  []string
+	StreamFinal     string
+	streamIdx       int
+	FeedFn          func(ctx context.Context, chunk []byte) (string, error)
 }
 
 func (m *MockSherpaRecognizer) DecodeAudio(ctx context.Context, sampleRate int, samples []float32) (string, error) {
@@ -1338,6 +1615,21 @@ func (m *MockSherpaRecognizer) DecodeAudio(ctx context.Context, sampleRate int, 
 		return m.DecodeFunc(ctx, sampleRate, samples)
 	}
 	return m.Text, m.Err
+}
+
+func (m *MockSherpaRecognizer) DecodeAudioWords(ctx context.Context, sampleRate int, samples []float32) (SherpaTokenResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SherpaTokenResult{}, err
+	}
+	m.LastSampleRate = sampleRate
+	m.LastSamples = samples
+	if m.DecodeWordsFunc != nil {
+		return m.DecodeWordsFunc(ctx, sampleRate, samples)
+	}
+	if m.Err != nil {
+		return SherpaTokenResult{}, m.Err
+	}
+	return m.TokenResult, nil
 }
 
 func (m *MockSherpaRecognizer) StartStream(ctx context.Context) error {
