@@ -33,28 +33,26 @@ Ordering basis: consumer unblocks and release/operational hygiene first, then co
 
 5. [Paste restoration safety](design/paste-restoration-safety.md) — replaces timed clipboard restoration guesses with read-receipts.
 
-6. [Default model selection for long-form prompts](design/llm-oriented-model-selection.md) — retains `whisper-base.en` as default with `parakeet-tdt-0.6b-v2` documented as the opt-in long-form alternative, awaiting graduation.
+6. [Packaging & distribution: Vulkan GPU and arm64 releases](design/packaging-and-distribution.md) — resolves whether `mavor` ships Vulkan `whisper.cpp` or `linux/arm64` release artifacts.
 
-7. [Packaging & distribution: Vulkan GPU and arm64 releases](design/packaging-and-distribution.md) — resolves whether `mavor` ships Vulkan `whisper.cpp` or `linux/arm64` release artifacts.
+7. Feed measured RTF numbers back into the model catalog — replaces placeholder `MeasuredRTF` tiers with values from `docs/reports/model-benchmarks.md` so `mavor models list --verbose` reports measured speedups.
 
-8. Feed measured RTF numbers back into the model catalog — replaces placeholder `MeasuredRTF` tiers with values from `docs/reports/model-benchmarks.md` so `mavor models list --verbose` reports measured speedups.
+8. Fix `formatFileSize` labeling MiB as `"MB"` — updates size formatting in `cmd/mavor` to report `MiB`/`GiB` accurately (or use base-1000) and updates affected CLI tests.
 
-9. Fix `formatFileSize` labeling MiB as `"MB"` — updates size formatting in `cmd/mavor` to report `MiB`/`GiB` accurately (or use base-1000) and updates affected CLI tests.
+9. Investigate larger Whisper models returning worse text than `base.en` — compare `whisper-cli` vs upstream behavior on `whisper-medium.en` and `whisper-large-v3` to fix truncation/looping on short clips.
 
-10. Investigate larger Whisper models returning worse text than `base.en` — compare `whisper-cli` vs upstream behavior on `whisper-medium.en` and `whisper-large-v3` to fix truncation/looping on short clips.
+10. Add remaining `mavor doctor` checks and catalog-vs-upstream comparison — surface stale config/unit warnings and check catalog entries against upstream model releases.
 
-11. Add remaining `mavor doctor` checks and catalog-vs-upstream comparison — surface stale config/unit warnings and check catalog entries against upstream model releases.
-
-12. Add language selection for multilingual models — expose `[speech]` / CLI language configuration for multilingual Whisper, Canary, and SenseVoice models.
+11. Add language selection for multilingual models — expose `[speech]` / CLI language configuration for multilingual Whisper, Canary, and SenseVoice models.
 
 ## Deferred / Long-Term Boundaries
 
-13. [Dictation workflow follow-ups](planning/dictation-workflows.md) — holds deferred CLI/IPC workflow questions.
+12. [Dictation workflow follow-ups](planning/dictation-workflows.md) — holds deferred CLI/IPC workflow questions.
 
-14. [Active-application output routing](design/active-application-output-routing.md) — deferred while universal dual-buffer paste covers terminal and GUI targets.
+13. [Active-application output routing](design/active-application-output-routing.md) — deferred while universal dual-buffer paste covers terminal and GUI targets.
 
-15. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
+14. [GNOME synthetic typing research](design/porting-to-gnome.md) — blocked behind a RemoteDesktop portal `persist_mode=2` spike.
 
-16. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
+15. [macOS port feasibility](design/porting-to-macos.md) — blocked on Apple Developer Program ownership.
 
-17. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.
+16. [AOT-compiled runtimes (ExecuTorch / IREE)](design/next-gen-runtimes-executorch-iree.md) — frozen unless CPU/GPU sherpa and whisper models fail latency targets.

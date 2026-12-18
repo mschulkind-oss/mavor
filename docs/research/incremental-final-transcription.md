@@ -95,7 +95,7 @@ fast as decoding permits, not at wall-clock arrival. Its first-token and total
 figures cannot prove release-to-final latency. The historical
 [68-second report](../reports/model-benchmarks-llm-prompt-68s.md) is generated,
 marked BUSY and includes loading; preserve it unchanged. The
-[LLM selection draft](../design/llm-oriented-model-selection.md) asserts loop
+earlier LLM selection draft asserted loop
 immunity and a settled preview default without adequate evidence; do not inherit
 those claims. The real fixture reference deliberately contains “records records”:
 text matching must not erase that repetition.
