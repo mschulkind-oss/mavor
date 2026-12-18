@@ -6,7 +6,7 @@ next: "Rule OQ-PRS1 — choose the receipt mechanism and CLIPBOARD restore contr
 
 # Restoration waits for a receipt, not a stopwatch
 
-**Status:** 2026-12-18, verified against `11f09fe`. MEASURED: the late-reader
+**Status:** 2026-12-18, verified against `6ec0ae6`. MEASURED: the late-reader
 hazard reproduced on real headless Sway, and the front-edge registration
 handshake (P4 in the [dispatch reference](../reference/paste-based-output-dispatch.md))
 landed with a permanent regression in
@@ -61,10 +61,10 @@ window therefore receives the restored previous text, which is indistinguishable
 in the log from a paste that succeeded: the daemon records what it wrote, never
 what the reader read.
 
-Reproduced on real headless Sway: with a 200 ms lease, a reader at
-$$+50\text{ ms}$$ receives the transcript from both buffers, while the same read
-at $$+300\text{ ms}$$ returns `prior clipboard` and `prior primary`. The host
-journal showed the same shape: every dispatch logged
+Reproduced on real headless Sway: with a 200 ms lease, a reader at +50 ms
+receives the transcript from both buffers, while the same read at +300 ms
+returns `prior clipboard` and `prior primary`. The host journal showed the same
+shape: every dispatch logged
 `output: paste lease completed duration_ms=350` and `output: holders reaped`
 whether or not the paste landed.
 
@@ -178,9 +178,9 @@ selections survive daemon exit.
   [`conn.go`](../../internal/wayland/conn.go) queues incoming `SCM_RIGHTS` file
   descriptors in FIFO order and delivers them to event handlers in decode order
   (closing any remainder on `Conn.Close`). If `ReadMsgUnix` reports
-  `MSG_CTRUNC`, the kernel dropped ancillary fds and the FIFO queue can no
-  longer align with events, so `Conn.Dispatch` fails and closes the connection
-  loudly rather than shifting descriptors onto later events. Each source
+  `MSG_CTRUNC` (or a `send` event decodes with an empty FIFO queue), the queue
+  can no longer align with events, so `Conn.Dispatch` fails and closes the
+  connection loudly rather than shifting descriptors or substituting fd `0`. Each source
   advertises plain-text MIME types (`text/plain;charset=utf-8`, `text/plain`,
   `UTF8_STRING`, `STRING`, `TEXT`) and hands each offered-MIME `send` fd to a
   bounded writer goroutine (setting the fd non-blocking so the default `250 ms`
@@ -191,16 +191,30 @@ selections survive daemon exit.
 
 ### Ownership, concurrency, and failure paths
 
-- **Two single-use sources per `Emit` and one dispatch reader.** In
-  `wlr-data-control-unstable-v1`, reusing a `zwlr_data_control_source_v1` across
-  `set_selection` and `set_primary_selection` (or across dispatches) raises a
-  fatal `used_source` protocol error. Each `Emit` therefore allocates two fresh
-  sources — one for `CLIPBOARD` and one for `PRIMARY` — which also identifies
-  which buffer each `send` and `cancelled` event belongs to. A single dispatch
-  loop owns reads on the paste connection. Calling `set_selection` and
-  `set_primary_selection` followed by a `wl_display.sync` roundtrip proves
-  registration synchronously — eliminating subprocess exec latency and
-  `wl-paste` polling on the front edge.
+- **Two single-use sources per `Emit`, dedicated reader goroutine, and bounded
+  registration.** In `wlr-data-control-unstable-v1`, reusing a
+  `zwlr_data_control_source_v1` across `set_selection` and
+  `set_primary_selection` (or across dispatches) raises a fatal `used_source`
+  protocol error. Each `Emit` therefore allocates two fresh sources — one for
+  `CLIPBOARD` and one for `PRIMARY` — which also identifies which buffer each
+  `send` and `cancelled` event belongs to. A single dedicated reader goroutine
+  owns `Conn.Dispatch()` reads and forwards protocol events (`cancelled`,
+  `finished`, socket/protocol errors) to the settlement loop over a channel;
+  the settlement loop owns the pure machine and `select`s on protocol events,
+  writer-completion events (`send_completed`), the `350 ms` ceiling timer, and
+  `ctx.Done()`. Separating the socket reader from the settlement loop ensures
+  `send_completed` from a writer goroutine or `ctx.Done()` wakes settlement
+  immediately instead of waiting on a blocked socket read, and closing the
+  paste connection unblocks the reader goroutine cleanly before `Emit` returns.
+  Calling `set_selection` and `set_primary_selection` followed by a
+  `wl_display.sync` roundtrip — bounded by `SelectionRegistrationTimeout`
+  (`500 ms`) and `ctx` — proves registration synchronously without subprocess
+  exec latency or `wl-paste` polling. Any `send` or `cancelled` event arriving
+  during that roundtrip (such as `cliphist` reading `CLIPBOARD` immediately
+  after `set_selection`) is served and forwarded to the pure machine rather
+  than dropped; if the roundtrip times out or fails, `Emit` skips injecting
+  the chord, runs bounded cleanup for non-taken-over buffers, closes the
+  connection, and returns the error.
 - **Destroyed-source tombstone until `wl_display.delete_id`.** When `mavor`
   destroys a `zwlr_data_control_source_v1`, the compositor may still have a
   `send` event (carrying an `SCM_RIGHTS` fd) in flight for that object ID.
@@ -251,7 +265,8 @@ selections survive daemon exit.
   (zero-byte snapshot clears; unreadable snapshot skips restoration and logs).
 - **Chord injection failure.** If `wtype` fails to inject the paste chord,
   `Emit` logs the error, skips waiting for a receipt that will never arrive,
-  and runs immediate per-buffer cleanup for non-taken-over buffers.
+  runs immediate per-buffer cleanup for non-taken-over buffers, and returns the
+  `wtype` error (joined with any cleanup error).
 - **Missing protocol, connect failure, or `finished`.** `set_primary_selection`
   requires `zwlr_data_control_manager_v1` version 2 or later (version 1 covers
   `CLIPBOARD` only). If the compositor omits `wl_seat` or
