@@ -1,17 +1,17 @@
 ---
 title: "Dictating to LLM agents breaks short-clip model defaults"
 author: "Matthew Schulkind"
-date: 2026-12-17
-status: in-review
-stage: DESIGN
-next: "Rule OQ-MOD3 — out-of-the-box default model in config.toml"
+date: 2026-12-18
+status: accepted
+stage: DECIDED
+next: "Document parakeet-tdt-0.6b-v2 as the opt-in long-form transducer alternative in docs/choosing-a-model.md, then graduate"
 tags: [design, llm, models, sherpa, whisper, nemotron, parakeet, benchmarks]
-summary: "Model evaluation criteria for long-form technical dictation to LLM coding agents, audited 68-second stress benchmarks, and the open default-model ruling (OQ-MOD3)."
+summary: "Model evaluation criteria for long-form technical dictation to LLM coding agents, audited 68-second stress benchmarks, and the default-model decision (OQ-MOD3)."
 ---
 
 # Dictating to LLM agents breaks short-clip model defaults
 
-**Status:** 2026-12-17. Audited against `0ad0eed`. Long-form stress fixture and WAV downsampling are built; the out-of-the-box default model waits on [OQ-MOD3](#OQ-MOD3).
+**Status:** 2026-12-18. Audited against `0ad0eed`. Long-form stress fixture, WAV downsampling, and `config.DefaultModel = "whisper-base.en"` are built; designer decision on [OQ-MOD3](#decision-ledger) retains `whisper-base.en` as default (owner may overturn).
 
 > **In short.** Short-clip prose benchmarks reward punctuation and capitalization that LLM coding agents do not need, while hiding 30-second window drops, repetition loops, and post-release waits that ruin 60-second technical prompts.
 
@@ -19,9 +19,9 @@ summary: "Model evaluation criteria for long-form technical dictation to LLM cod
 
 **The shape.** One pure default constant (`config.DefaultModel`) drives `mavor config init`, while `mavor setup` is the sole effectful downloader; both contenders are measured against the 20-second clean clip and the 68-second technical stress fixture.
 
-**Start at** [Contenders and trade-offs](#contenders-and-trade-offs), then rule [OQ-MOD3](#OQ-MOD3).
+**Start at** [Contenders and trade-offs](#contenders-and-trade-offs), then review the [Decision Ledger](#decision-ledger).
 
-**Needs your ruling:** [OQ-MOD3](#OQ-MOD3).
+**Needs your ruling:** None (designer decision on [OQ-MOD3](#decision-ledger) retains `whisper-base.en`; owner may overturn).
 
 **Reads with:** [`choosing-a-model.md`](../choosing-a-model.md) (catalog guide and preview cadence), [`model-benchmarks-llm-prompt-68s.md`](../reports/model-benchmarks-llm-prompt-68s.md) (68-second benchmark run), [`model-benchmarks.md`](../reports/model-benchmarks.md) (20-second benchmark run), [`incremental-final-transcription.md`](../reference/incremental-final-transcription.md) (incremental live-final modes), [`active-window-context-and-vocabulary-prompting.md`](./active-window-context-and-vocabulary-prompting.md) (vocabulary biasing and Whisper loop mechanics).
 
@@ -96,8 +96,8 @@ Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical
 
 | Candidate | Strengths | Trade-offs / Traps | Verdict |
 | :--- | :--- | :--- | :--- |
-| **`whisper-base.en`** | 141 MiB download; 374 MB CPU RSS (132 MB GPU host); 4.09 s CPU / 1.00 s GPU on 68 s; 0.0% 20 s WER, 11.3% 68 s WER. | Raw unchunked mode dropped *"let's verify"* near the 30 s mark; production relies on `advanced.chunking = "auto"` to avoid boundary drops. | **Default contender (Option A).** |
-| **`parakeet-tdt-0.6b-v2`** | Native window-free TDT decoding; zero dropped phrases on 68 s; lowest CER (3.6%) and tied best WER (11.3%). | CPU-only; 460 MiB archive (~900 MiB unpacked); 1.90 GB peak RSS; 10.25 s on 68 s (warm after-stop 6.39–7.15 s). Opt-in `final_mode = "segments"` cuts release wait to 0.19 s but raises 68 s WER to 18.80% ([`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)). | **Default contender (Option B).** |
+| **`whisper-base.en`** | 141 MiB download; 374 MB CPU RSS (132 MB GPU host); 4.09 s CPU / 1.00 s GPU on 68 s; 0.0% 20 s WER, 11.3% 68 s WER. | Raw unchunked mode dropped *"let's verify"* near the 30 s mark; production relies on `advanced.chunking = "auto"` to avoid boundary drops. | **Retained default ([`OQ-MOD3`](#decision-ledger), designer decision; owner may overturn).** |
+| **`parakeet-tdt-0.6b-v2`** | Native window-free TDT decoding; zero dropped phrases on 68 s; lowest CER (3.6%) and tied best WER (11.3%). | CPU-only; 460 MiB archive (~900 MiB unpacked); 1.90 GB peak RSS; 10.25 s on 68 s (warm after-stop 6.39–7.15 s). Opt-in `final_mode = "segments"` cuts release wait to 0.19 s but raises 68 s WER to 18.80% ([`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)). | **Opt-in long-form transducer alternative ([`OQ-MOD3`](#decision-ledger) Option B, rejected as default).** |
 | **`whisper-distil-large-v3`** | 5.95 s on 68 s with Vulkan GPU and 204 MB host RAM. | 45.20 s on CPU; unpunctuated on short clips. | Rejected as default (unusable on CPU). |
 | **`whisper-medium.en`** | 12.0% WER and 3.5% CER on 68 s. | 38.09 s and 2.11 GB RSS on CPU. | Rejected as default (too slow on CPU). |
 
@@ -111,32 +111,17 @@ Both tables below come from the 2026-09-18 runs on an Intel i7-8700K (12 logical
 - **Existing configs and upgrade path:** Existing `config.toml` files that explicitly set `model` are never modified. Users without a `config.toml` (or with `model` unset) inherit `config.DefaultModel` on next start; if that model is not yet in the cache, daemon startup fails fast with the existing missing-model error pointing to `mavor setup`.
 - **Non-goals:** This design does not change `preview.source = "auto"` (`zipformer-streaming`), `advanced.final_mode = "after-stop"`, or `advanced.chunking = "auto"`, and does not add GPU execution providers to `sherpa-onnx-go`.
 - **What done looks like:**
-  - **If Option A (`whisper-base.en`) is ruled:** `config.DefaultModel` remains `"whisper-base.en"`, no code change is needed, [`choosing-a-model.md`](../choosing-a-model.md) notes `parakeet-tdt-0.6b-v2` as the opt-in long-form transducer alternative, and this document graduates.
-  - **If Option B (`parakeet-tdt-0.6b-v2`) is ruled:** `config.DefaultModel`, `mavor config init`, CLI empty-cache hints, and [`choosing-a-model.md`](../choosing-a-model.md) switch to `"parakeet-tdt-0.6b-v2"`, `mavor setup` fetches it alongside `zipformer-streaming` on a clean install, and `mavor doctor` reports `parakeet-tdt-0.6b-v2` running in-process on CPU.
+  - Under the designer decision retaining `whisper-base.en` ([OQ-MOD3](#decision-ledger)): `config.DefaultModel` remains `"whisper-base.en"`, no code change is needed, [`choosing-a-model.md`](../choosing-a-model.md) notes `parakeet-tdt-0.6b-v2` as the opt-in long-form transducer alternative, and this document graduates.
+  - *(If the owner overturns [`OQ-MOD3`](#decision-ledger) to Option B, `parakeet-tdt-0.6b-v2`):* `config.DefaultModel`, `mavor config init`, CLI empty-cache hints, and [`choosing-a-model.md`](../choosing-a-model.md) switch to `"parakeet-tdt-0.6b-v2"`, `mavor setup` fetches it alongside `zipformer-streaming` on a clean install, and `mavor doctor` reports `parakeet-tdt-0.6b-v2` running in-process on CPU.
 
 ---
 
-## Open Questions & Decision Ledger
+## Decision Ledger
 
-### Open Questions
-
-1. 💬 **OQ-MOD3: Which model should be the out-of-the-box default in `config.toml`?**
-
-   A new user installs `mavor`, runs `mavor setup`, and dictates a 60-second prompt with hesitations to a coding agent. Today `config.DefaultModel` is `whisper-base.en` (wrapped by `advanced.chunking = "auto"` to mitigate 30-second window drops). Choosing the default trades startup footprint and latency against native window-free decoding.
-
-   - **A — Retain `whisper-base.en`.** New installs download 141 MiB and get 4.1 s CPU (1.0 s Vulkan GPU) latency in 374 MB RAM, relying on automatic chunking for utterances past 28 s.
-   - **B — Switch default to `parakeet-tdt-0.6b-v2`.** New installs download 460 MiB and get native window-free TDT decoding (3.6% CER), costing ~1.90 GB RAM and ~10 s CPU latency on 68 s clips.
-
-   <!-- vantage: question id=OQ-MOD3 leaning="A (Retain whisper-base.en) — lightweight default with automatic chunking already mitigating 30 s drops; users who want native window-free TDT can opt into parakeet-tdt-0.6b-v2." -->
-
-   _Leaning:_ A (Retain `whisper-base.en`) — lightweight default with automatic chunking already mitigating 30 s drops; users who want native window-free TDT can opt into `parakeet-tdt-0.6b-v2`. _(Designer's leaning; owner may overturn.)_
-
-   **Answer:**
-   > _(empty — fill in when decided)_
-
-### Decision Ledger
+*The [`OQ-MOD3`](#decision-ledger) row below is a designer decision grounded in the measured 20 s and 68 s benchmarks and shipped `advanced.chunking = "auto"` mitigation; no owner ruling has been recorded yet, and the owner may overturn it.*
 
 | ID | Ruling / Decision | Date | Settled in | Built |
 | :--- | :--- | :--- | :--- | :--- |
 | OQ-MOD1 | Promote [`test/fixtures/llm_prompt_68s.wav`](../../test/fixtures/llm_prompt_68s.wav) and `.txt` as the standard long-form stress fixture (`6840627`). | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
 | OQ-MOD2 | Retain linear downsampling in `speech.ReadWAVAudio` while `parec` capture stays 16 kHz mono. | 2026-09-18 | [Measured performance](#measured-performance-on-20-s-clean-and-68-s-technical-audio) | Yes |
+| OQ-MOD3 | Designer decision (owner may overturn): retain `whisper-base.en` as `config.DefaultModel` (Option A). Shipped `advanced.chunking = "auto"` (`ChunkingTranscriber`) already mitigates 30 s boundary drops, while `whisper-base.en` keeps download size (141 MiB vs. 460 MiB archive / ~900 MiB unpacked), peak RSS (374 MB CPU / 132 MB GPU host vs. 1.90 GB), and 68 s latency (4.09 s CPU / 1.00 s Vulkan GPU vs. 10.25 s CPU-only) far lower, with 0.0% 20 s WER (vs. 1.8%) and tied 11.3% 68 s WER. Reject switching the default to `parakeet-tdt-0.6b-v2` (Option B), keeping it as a one-line opt-in long-form transducer alternative (3.6% 68 s CER). | 2026-12-18 | [Contenders and trade-offs](#contenders-and-trade-offs), [Default-model contract](#default-model-contract-non-goals-and-what-done-looks-like) | Partial (`config.DefaultModel` already `whisper-base.en`; `choosing-a-model.md` note pending) |
