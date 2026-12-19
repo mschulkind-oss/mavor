@@ -205,3 +205,9 @@ devices = "all"
 # memory = "8g"     # Max memory (b/k/m/g suffix). OOM-killed if exceeded.
 # cpus = 4          # CPU limit (decimal). e.g. 4, 2.5, "0.5"
 # pids_limit = 4096 # Max processes (Docker/Podman only). Prevents fork bombs.
+
+[requests.git]
+push = ["main"]
+
+[requests.github]
+runs = ["release-request.yml", "publish.yml"]
