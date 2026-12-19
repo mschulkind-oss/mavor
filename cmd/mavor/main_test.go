@@ -124,15 +124,28 @@ func TestDoctorRuns(t *testing.T) {
 	_ = execCLIErr(t, "doctor")
 }
 
+func stubSetupTools(t *testing.T) {
+	t.Helper()
+	binDir := t.TempDir()
+	for _, name := range []string{"parec", "wtype", "wl-copy", "wl-paste", "whisper-cli", "whisper-server"} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir)
+}
+
 func TestSetupCommand(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
 	t.Setenv("XDG_CACHE_HOME", tmpDir)
+	t.Setenv("XDG_DATA_HOME", tmpDir)
 	// HOME as well as the XDG roots: setup's last step writes a systemd unit,
 	// and a $HOME left pointing at the real one is how this test came to
 	// overwrite a developer's own mavor.service. See
 	// TestServiceInstallStaysInsideConfigHome.
 	t.Setenv("HOME", tmpDir)
+	stubSetupTools(t)
 
 	modelDir := filepath.Join(tmpDir, "mavor", "models")
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {
@@ -164,7 +177,9 @@ func TestDoctorFixPreservesExistingConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
 	t.Setenv("XDG_CACHE_HOME", tmpDir)
+	t.Setenv("XDG_DATA_HOME", tmpDir)
 	t.Setenv("HOME", tmpDir)
+	stubSetupTools(t)
 
 	configDir := filepath.Join(tmpDir, "mavor")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
