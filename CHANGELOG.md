@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-19
+
+This release fixes trailing-silence hallucinations in incremental final mode and aligns PyPI publishing with the pre-tag release gate.
+
+### Fixed
+
+**Drop pure-silence trailing segments in incremental final mode.** `FinalSegments` no longer sends a pure-silence trailing sliver to the model after a pause-triggered segment flush, preventing hallucinated `"Thank you."` or `"Okay."` endings.
+
+**Dispatch PyPI `publish.yml` from `release-request.yml`.** Switched `.github/workflows/publish.yml` to `workflow_dispatch` and wired `release-request.yml` to dispatch it alongside `release.yml` so `GITHUB_TOKEN`-created tags publish the PyPI wheel automatically.
+
 ## [0.7.0] - 2026-12-18
 
 This release adds headless batch word-timestamp transcription, opt-in active-window output routing, automated CrispASR and pinned Vulkan `whisper.cpp` setup, and the exact-commit pre-tag release gate.
