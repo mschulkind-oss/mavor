@@ -235,6 +235,11 @@ func TestFinalSegmentsCoverageQuietTailAndRepetition(t *testing.T) {
 	for i := 0; i < 16000; i++ {
 		samples[i] = 10000
 	}
+	// Give the trailing segment a speech frame so it is decoded rather than
+	// dropped as pure trailing silence, while keeping the final sentinel.
+	for i := 2*16000 + 480; i < 2*16000+960; i++ {
+		samples[i] = 10000
+	}
 	samples[len(samples)-1] = 22
 	path, b := finalWAV(t, samples)
 	f := &segmentFake{original: path, entered: make(chan struct{}, 1)}
@@ -479,5 +484,68 @@ func TestFinalCancellationDuringNativeFinalizeRejectsResult(t *testing.T) {
 	}
 	if e := <-cancelled; e != nil {
 		t.Fatal(e)
+	}
+}
+
+type silentTailFake struct {
+	original string
+	calls    int
+	replay   int
+}
+
+func (f *silentTailFake) Transcribe(_ context.Context, path string) (string, error) {
+	if path == f.original {
+		f.replay++
+		return "unexpected replay", nil
+	}
+	f.calls++
+	if f.calls == 1 {
+		return "real dictation", nil
+	}
+	return "Thank you.", nil
+}
+
+func TestFinalSegmentsDropsPureSilenceTail(t *testing.T) {
+	// 1s speech + 1s silence flushes Segment 1 at MinSegmentDuration=2s;
+	// trailing 0.5s low-amplitude room noise (RMS 50 < SpeechRMSThreshold 300)
+	// must be dropped rather than decoded into a hallucinated "Thank you.".
+	samples := make([]int16, 2*16000+8000)
+	for i := 0; i < 16000; i++ {
+		samples[i] = 10000
+	}
+	for i := 2 * 16000; i < len(samples); i++ {
+		samples[i] = 50
+	}
+	path, b := finalWAV(t, samples)
+	f := &silentTailFake{original: path}
+	s, err := NewFinalSession(t.Context(), f, FinalSessionOptions{
+		Mode:               models.FinalSegments,
+		MinSegmentDuration: 2 * time.Second,
+		MaxSegmentDuration: 12 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(b); i += 960 {
+		end := min(i+960, len(b))
+		if err := s.Feed(b[i:end]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := s.Finish(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Text != "real dictation" {
+		t.Fatalf("r.Text = %q, want %q", r.Text, "real dictation")
+	}
+	if r.Stats.Segments != 1 {
+		t.Fatalf("r.Stats.Segments = %d, want 1", r.Stats.Segments)
+	}
+	if r.Stats.LiveSamples != int64(len(samples)) {
+		t.Fatalf("r.Stats.LiveSamples = %d, want %d", r.Stats.LiveSamples, len(samples))
+	}
+	if f.replay != 0 {
+		t.Fatalf("f.replay = %d, want 0", f.replay)
 	}
 }

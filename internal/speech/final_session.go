@@ -83,6 +83,7 @@ type finalSession struct {
 	abandoned                 bool
 	segments                  []string // worker-owned until joined
 	segment                   []int16
+	hasSpeech                 bool
 	quiet                     int
 }
 
@@ -250,6 +251,13 @@ func (s *finalSession) work() {
 		case pcm, ok := <-s.queue:
 			if !ok {
 				if s.opts.Mode == models.FinalSegments && len(s.segment) > 0 {
+					if len(s.segments) > 0 && !s.segmentHasSpeech() {
+						s.processed(len(s.segment))
+						s.segment = nil
+						s.quiet = 0
+						s.hasSpeech = false
+						return
+					}
 					if err := s.decodeSegment(); err != nil {
 						s.FailLive(err.Error())
 					}
@@ -278,6 +286,7 @@ func (s *finalSession) work() {
 							s.quiet += 480
 						} else {
 							s.quiet = 0
+							s.hasSpeech = true
 						}
 						if len(s.segment) >= s.minSegSamples && s.quiet >= s.silenceSamples {
 							if err := s.decodeSegment(); err != nil {
@@ -295,6 +304,16 @@ func (s *finalSession) work() {
 		}
 	}
 }
+func (s *finalSession) segmentHasSpeech() bool {
+	if s.hasSpeech {
+		return true
+	}
+	if rem := len(s.segment) % 480; rem > 0 {
+		return audio.CalculateRMS(s.segment[len(s.segment)-rem:]) >= audio.SpeechRMSThreshold
+	}
+	return false
+}
+
 func (s *finalSession) decodeSegment() error {
 	scratchDir, err := config.SelectScratchDir(config.MinScratchBytes)
 	if err != nil {
@@ -327,6 +346,7 @@ func (s *finalSession) decodeSegment() error {
 	s.processed(len(s.segment))
 	s.segment = nil
 	s.quiet = 0
+	s.hasSpeech = false
 	s.mu.Lock()
 	s.stats.Segments++
 	s.mu.Unlock()
