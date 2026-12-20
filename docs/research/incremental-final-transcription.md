@@ -1,7 +1,7 @@
 ---
 status: accepted
 stage: CURRENT
-next: "Design and measure context-preserving final-tail replacement before changing segmented recognition"
+next: "Use measured join failures to design bounded whole-segment replacement or a validated timestamp alternative"
 ---
 
 # Incremental final recognition
@@ -190,7 +190,19 @@ This is the user's proposed approach. It fits mavor because recognition during
 capture is already provisional: text is not typed or entered in history until
 release. No application text needs to be erased. Replacing a complete segment
 also avoids deciding whether repeated words such as “records records” are
-intentional speech or an artifact of overlapping recognition requests.
+intentional speech or an artifact of overlapping recognition requests. More
+fundamentally, two recognition passes can disagree about the same audio. A
+text-only merger cannot reliably distinguish a recognition error from overlap
+or new speech, even when no words repeat. Text matching is therefore only a
+diagnostic comparison, not a safety mechanism for this repair.
+
+A bounded alternative recognizes only the suffix of the previous segment plus
+the complete remainder. This needs a way to assign output to audio positions:
+word timestamps, when genuinely available, are a candidate. Independently
+estimated timestamps can also shift a boundary word to opposite sides of a
+join, causing omission or duplication. Neither method can inherit a lossless
+claim just because it uses overlap. The reproducible comparison is in the
+[tail-context experiment report](../reports/tail-context-experiment.md).
 
 Implementation must settle and verify these constraints:
 
@@ -223,14 +235,19 @@ Implementation must settle and verify these constraints:
 | Adjust the fixed volume threshold | Rejected | Moves the speech-loss boundary without removing it. |
 | Always decode the isolated remainder | Baseline for comparison | Preserves input coverage but gives short endings little context. |
 | Replace previous segment with previous-plus-short-remainder recognition | Recommended for focused design and measurement | Preserves context without matching overlapping text or adding a new model. |
-| Overlapping windows with timestamp or frame ownership | Shortlisted for broader boundary improvements | Established technique, but needs backend-specific alignment and ownership rules. |
+| Overlapping windows with timestamp or frame ownership | Shortlisted for measurement | Bounds re-decoding, but needs real backend timings and evidence that independently aligned words survive the join. |
+| Overlapping windows joined only by matching text | Rejected as a safety mechanism | Recognition errors can make the same audio produce incompatible text, with no reliable indication of which words overlap. |
 | LocalAgreement-style repeated recognition | Defer | Useful for continuously stable text, but more decoding and state than this ending repair requires. |
 | Learned VAD as the only authority to discard audio | Rejected for this repair | Better speech detection does not guarantee that omitted audio contains no words. |
 
-No local recognition experiment has yet established whether merging prevents
-hallucinated additions on quiet tails. The model card's low non-speech error
-rate is an upstream result, not evidence for the deployed quantized backend.
-Regression coverage should include quiet endings below the old volume threshold,
+The [local CPU comparison](../reports/tail-context-experiment.md) measured five
+cases on the quantized Cohere Nano backend. It confirmed word-timestamp support
+on the OpenAI-compatible route, preserved a quiet ending with added context,
+and exposed both lexical and naive timestamp joining failures. One digital
+silence case produced no hallucination; room noise and the deployed GPU path
+remain unmeasured. The model card's low non-speech error rate is an upstream
+result, not proof of immunity for this runtime. Regression coverage should
+include quiet endings below the old volume threshold,
 a word crossing a cut, intentional repetitions, a one-sample remainder, no
 remainder, short whole recordings, long remainders, the combined-input bound,
 cancellation, and failed replacement. Compare isolated-tail and combined-tail
