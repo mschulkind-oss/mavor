@@ -1,7 +1,7 @@
 ---
 status: accepted
 stage: CURRENT
-next: "Use measured join failures to design bounded whole-segment replacement or a validated timestamp alternative"
+next: "Measure the repaired daemon's GPU release latency and behavior with room noise"
 ---
 
 # Incremental final recognition
@@ -113,8 +113,9 @@ and paced observations outrank historical architectural speed claims.
 
 Checked 2026-12-19. Local source inspection against `da76d0c`; external claims
 below are identified as documentation or source evidence, not local model
-measurements. These findings recommend a direction; no runtime repair has been
-implemented or approved by this research update.
+measurements. The owner selected whole-segment replacement after the experiment.
+The [shipped reference](../reference/incremental-final-transcription.md) owns the
+implemented repair; this section preserves its evidence and trade-offs.
 
 ### The regression and the constraint
 
@@ -174,7 +175,7 @@ quiet word from being split between independent recognition requests.
 
 ### Recommended direction: replace one previous result
 
-**Shortlisted for the focused repair:** retain the audio and provisional result
+**Selected for the focused repair:** retain the audio and provisional result
 of the most recent completed segment. If capture ends with a short nonempty
 remainder, recognize that previous segment and the remainder together, then
 replace that segment's old text with the combined result. Preserve all earlier
@@ -204,7 +205,8 @@ join, causing omission or duplication. Neither method can inherit a lossless
 claim just because it uses overlap. The reproducible comparison is in the
 [tail-context experiment report](../reports/tail-context-experiment.md).
 
-Implementation must settle and verify these constraints:
+The repair must preserve these constraints; the shipped reference describes the
+implemented bounds, replacement accounting, and failure handling:
 
 - **Bounded input and memory.** Retain one previous segment, not the whole live
   history in memory. A nominal 15-second segment plus a short tail usually fits
@@ -234,7 +236,7 @@ Implementation must settle and verify these constraints:
 | :--- | :--- | :--- |
 | Adjust the fixed volume threshold | Rejected | Moves the speech-loss boundary without removing it. |
 | Always decode the isolated remainder | Baseline for comparison | Preserves input coverage but gives short endings little context. |
-| Replace previous segment with previous-plus-short-remainder recognition | Recommended for focused design and measurement | Preserves context without matching overlapping text or adding a new model. |
+| Replace previous segment with previous-plus-short-remainder recognition | Selected and implemented | Preserves context without matching overlapping text or adding a new model. |
 | Overlapping windows with timestamp or frame ownership | Shortlisted for measurement | Bounds re-decoding, but needs real backend timings and evidence that independently aligned words survive the join. |
 | Overlapping windows joined only by matching text | Rejected as a safety mechanism | Recognition errors can make the same audio produce incompatible text, with no reliable indication of which words overlap. |
 | LocalAgreement-style repeated recognition | Defer | Useful for continuously stable text, but more decoding and state than this ending repair requires. |

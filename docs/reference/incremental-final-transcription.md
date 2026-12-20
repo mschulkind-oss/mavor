@@ -2,8 +2,8 @@
 title: "Incremental final transcription"
 status: accepted
 stage: CURRENT
-verified: 2026-12-17
-verified_commit: eb2a1ec
+verified: 2026-12-19
+verified_commit: "f0a1c94 + bounded final-tail replacement"
 covers:
   - internal/models/final.go
   - internal/speech/final_session.go
@@ -17,8 +17,12 @@ summary: "As-built reference for authoritative incremental final recognition dur
 
 # Incremental final transcription
 
-**Status:** Verified 2026-12-17 against `eb2a1ec`. MEASURED: paced real-model runs
-are recorded in
+**Status:** Verified 2026-12-19 against `f0a1c94` plus the bounded final-tail
+replacement repair. MEASURED: replacement and failure-path regression tests,
+with real-model context comparisons in the
+[tail-context experiment](../reports/tail-context-experiment.md). The repaired
+daemon's end-to-end GPU release latency remains unmeasured. Earlier paced
+real-model runs are recorded in
 [`incremental-final-prototype.md`](../reports/incremental-final-prototype.md)
 and [`incremental-final-transcription-qa.md`](../qa/incremental-final-transcription-qa.md).
 
@@ -75,10 +79,17 @@ segment decode fails with a terminal GPU request error (`speech.IsGPURequestFail
 which surfaces directly so the daemon's qualified companion-backup path can run
 without repeating the failing GPU call.
 
-**I5. Non-overlapping segments.** In `segments` mode, adjacent cuts partition
-the captured sample stream without overlap; every captured sample is decoded
-once and segment texts join with spaces. `FinalSession` never deduplicates
-boundary words by text matching, preserving intentional repetition.
+**I5. Complete coverage with a replaceable last segment.** During capture,
+adjacent cuts partition the captured sample stream. At release, a short nonempty
+remainder is recognized together with the complete previous segment, replacing
+that segment's provisional text. Earlier text stays unchanged; the old and
+replacement results are never both included. Longer remainders are recognized
+separately, and no remainder is rejected by volume. `LiveSamples` counts unique
+successfully processed samples; `ReprocessedSamples` counts previous context in
+successful replacements. `Segments` counts the resulting segments and
+`TailReplacements` counts successful replacements. `FinalSession` never matches
+boundary words to deduplicate text, preserving intentional repetition even when
+recognition changes between passes.
 
 **I6. No stacking in live-final modes.** Live-final modes hold the single main
 recognizer across the entire capture. While any earlier cycle is still pending
@@ -195,9 +206,12 @@ sequenceDiagram
    - In `streaming` mode, healthy completion calls `StopStream(ctx)`, which
      flushes right-context silence padding (`feedTailPadding` on Sherpa online
      streams) so final words are not clipped.
-   - In `segments` mode, closing the queue decodes whatever tail samples remain
-     in the active buffer — regardless of minimum length or loudness — and
-     `Finish` joins all segment texts with spaces.
+   - In `segments` mode, closing the queue decodes every remaining sample,
+     regardless of minimum length or loudness. A short nonempty remainder uses
+     the entire previous segment as context and replaces its old result. Without
+     a previous segment, the whole short recording is recognized once. Longer
+     remainders are recognized separately. An empty remainder needs no extra
+     request. `Finish` joins the resulting ordered segment texts with spaces.
    - If `ReplayReason` is non-empty, `Finish` aborts any started stream, records
      `ActualMode = after-stop`, and runs one full `Transcribe(ctx, wav)` on the
      same main model.
@@ -229,9 +243,22 @@ A single sequential worker goroutine owns all live inference inside
   low-energy run of at least the silence duration, the worker writes a private
   temporary WAV in `config.SelectScratchDir` and transcribes it. Silence
   detection locates cut points only; it never drops quiet audio.
-- **Maximum unsplit bound.** If no safe silence boundary occurs before the
-  buffered segment reaches the maximum segment duration, the worker abandons
-  `segments` mode for full-WAV replay rather than forcing a cut mid-word.
+- **Room for the final remainder.** The live segment bound leaves room within
+  the maximum request duration for a short remainder. The worker retains only
+  the most recent completed segment's audio as context, separately from pending
+  samples. Closing the queue after final-WAV reconciliation triggers any
+  replacement, and worker exit releases both audio buffers.
+- **Maximum unsplit bound.** If no safe silence boundary occurs before the live
+  bound, the worker abandons `segments` mode for full-WAV replay rather than
+  forcing a cut mid-word. The bound is checked on every sample, including
+  incomplete frames. Custom bounds never lower the requested minimum duration;
+  if that leaves insufficient room for a combined final request, the worker
+  chooses full-WAV replay instead of issuing an oversized segment request.
+- **Replacement failures.** A replacement result changes provisional text only
+  after successful recognition and a cancellation check. Ordinary failure uses
+  the existing full-WAV replay. A terminal GPU request failure returns directly
+  to the qualified companion-backup path, without replaying the failed request
+  or emitting the old segment while omitting its remainder.
 
 ---
 
@@ -280,8 +307,9 @@ A single sequential worker goroutine owns all live inference inside
   substitute for main finalization outside the separate qualified GPU-failure
   backup exception.
 - **No overlap text deduplication.** `FinalSession` does not reuse
-  `StitchOverlappingTexts`; text suffix matching cannot distinguish acoustic
-  overlap from intentional repeated words.
+  `StitchOverlappingTexts`; text suffix matching cannot reliably distinguish
+  overlap from recognition disagreement or intentional repeated words. Replacing
+  the entire previous segment requires no text or timestamp join.
 - **No custom-path live inference.** Uncatalogued model paths remain `after-stop`
   only.
 
@@ -300,8 +328,8 @@ A single sequential worker goroutine owns all live inference inside
 
 ## Current values
 
-Verified at `eb2a1ec`. The prose above explains what each of these is for; this
-table is the only place the numbers themselves are stated.
+Verified against the repair described above. The prose explains what each of
+these is for; this table is the only place the numbers themselves are stated.
 
 | Value | Setting | Defined in |
 | :--- | :--- | :--- |
@@ -311,7 +339,9 @@ table is the only place the numbers themselves are stated.
 | Base live backlog budget | 24 s (384,000 samples / 768,000 bytes) | `internal/speech` (`finalBudgetSamples`) |
 | Segments backlog budget | `maxSegSamples` + 24 s | `internal/speech` (`NewFinalSession`) |
 | Default minimum segment duration | 15 s | `internal/speech` (`DefaultMinChunkDuration`) |
-| Default maximum unsplit segment duration | 28 s | `internal/speech` (`DefaultMaxChunkDuration`) |
+| Default maximum segment request duration | 28 s, including replacement context | `internal/speech` (`DefaultMaxChunkDuration`) |
+| Short final remainder | At most 4 s, nonempty | `internal/speech` (`defaultFinalTail`) |
+| Default live unsplit bound | 24 s, leaving 4 s for the final remainder | `internal/speech` (`NewFinalSession`, `maxLiveSegSamples`) |
 | Default segment silence boundary | 450 ms | `internal/speech` (`defaultSegmentSilence`) |
 | Segment RMS frame size | 480 samples (30 ms) | `internal/speech` (`finalSession.work`) |
 | Segment RMS speech threshold | `0.012` normalized | `internal/audio` (`SpeechRMSThreshold`) |

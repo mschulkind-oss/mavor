@@ -235,11 +235,8 @@ func TestFinalSegmentsCoverageQuietTailAndRepetition(t *testing.T) {
 	for i := 0; i < 16000; i++ {
 		samples[i] = 10000
 	}
-	// Give the trailing segment a speech frame so it is decoded rather than
-	// dropped as pure trailing silence, while keeping the final sentinel.
-	for i := 2*16000 + 480; i < 2*16000+960; i++ {
-		samples[i] = 10000
-	}
+	// The quiet ending must reach the model with the previous segment, even
+	// when its only nonzero sample is far below the old volume threshold.
 	samples[len(samples)-1] = 22
 	path, b := finalWAV(t, samples)
 	f := &segmentFake{original: path, entered: make(chan struct{}, 1)}
@@ -264,11 +261,15 @@ func TestFinalSegmentsCoverageQuietTailAndRepetition(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r.Text != "yes yes yes yes" || r.Stats.Segments != 2 || f.replay != 0 || len(f.samples) != len(samples) {
+	if r.Text != "yes yes" || r.Stats.Segments != 1 || r.Stats.TailReplacements != 1 || f.replay != 0 ||
+		r.Stats.LiveSamples != int64(len(samples)) || len(f.samples) != len(samples)+int(r.Stats.ReprocessedSamples) {
 		t.Fatalf("%+v samples=%d", r, len(f.samples))
 	}
+	// The replacement request contains the exact whole recording. Its context
+	// is deliberately decoded twice, but its words appear only once.
+	finalSamples := f.samples[len(f.samples)-len(samples):]
 	for i := range samples {
-		if samples[i] != f.samples[i] {
+		if samples[i] != finalSamples[i] {
 			t.Fatalf("sample %d lost", i)
 		}
 	}
@@ -300,10 +301,9 @@ func TestFinalSegmentsUnsplittableReplays(t *testing.T) {
 	}
 }
 
-// Default segment thresholds match ChunkingTranscriber (15s min, 28s max):
-// short dictations are never fragmented into multiple segments, while long
-// dictations decode completed 15-28s chunks during capture before release.
-func TestFinalSegmentsDefaultWindowMatchesChunking(t *testing.T) {
+// Default segmentation leaves short dictations intact while decoding completed
+// portions of longer dictations before release.
+func TestFinalSegmentsDefaultWindow(t *testing.T) {
 	t.Run("short dictation is never fragmented", func(t *testing.T) {
 		// 10 seconds with multiple 500ms pauses — must remain a single segment.
 		samples := make([]int16, 10*16000)
@@ -331,9 +331,10 @@ func TestFinalSegmentsDefaultWindowMatchesChunking(t *testing.T) {
 		}
 	})
 
-	t.Run("long dictation chunks during capture at 15-28s pause", func(t *testing.T) {
+	t.Run("long dictation decodes during capture", func(t *testing.T) {
 		// 16s speech + 0.5s pause + 4s speech = 20.5s total.
-		// First chunk (16.5s) must decode during capture; only 4s tail remains.
+		// The first chunk must decode during capture. The silence boundary
+		// leaves slightly more than four seconds, so the remainder stays separate.
 		const rate = 16000
 		samples := make([]int16, 20*rate+rate/2)
 		for i := 0; i < 16*rate; i++ {
@@ -491,6 +492,7 @@ type silentTailFake struct {
 	original string
 	calls    int
 	replay   int
+	decoded  [][]int16
 }
 
 func (f *silentTailFake) Transcribe(_ context.Context, path string) (string, error) {
@@ -499,16 +501,20 @@ func (f *silentTailFake) Transcribe(_ context.Context, path string) (string, err
 		return "unexpected replay", nil
 	}
 	f.calls++
-	if f.calls == 1 {
+	samples, err := audio.ReadWAVSamples(path)
+	if err != nil {
+		return "", err
+	}
+	f.decoded = append(f.decoded, samples)
+	if len(samples) > 0 && samples[0] == 10000 {
 		return "real dictation", nil
 	}
 	return "Thank you.", nil
 }
 
-func TestFinalSegmentsDropsPureSilenceTail(t *testing.T) {
-	// 1s speech + 1s silence flushes Segment 1 at MinSegmentDuration=2s;
-	// trailing 0.5s low-amplitude room noise (RMS 50 < SpeechRMSThreshold 300)
-	// must be dropped rather than decoded into a hallucinated "Thank you.".
+func TestFinalSegmentsIncludesQuietTailWithSpeechContext(t *testing.T) {
+	// The model must receive the quiet remainder together with the preceding
+	// speech, rather than decode isolated room noise or discard quiet audio.
 	samples := make([]int16, 2*16000+8000)
 	for i := 0; i < 16000; i++ {
 		samples[i] = 10000
@@ -539,8 +545,16 @@ func TestFinalSegmentsDropsPureSilenceTail(t *testing.T) {
 	if r.Text != "real dictation" {
 		t.Fatalf("r.Text = %q, want %q", r.Text, "real dictation")
 	}
-	if r.Stats.Segments != 1 {
-		t.Fatalf("r.Stats.Segments = %d, want 1", r.Stats.Segments)
+	if r.Stats.Segments != 1 || r.Stats.TailReplacements != 1 || f.calls != 2 {
+		t.Fatalf("stats=%+v calls=%d, want one replaced segment and two calls", r.Stats, f.calls)
+	}
+	if len(f.decoded[1]) != len(samples) {
+		t.Fatalf("quiet ending lost: final request has %d samples, want %d", len(f.decoded[1]), len(samples))
+	}
+	for i := range samples {
+		if f.decoded[1][i] != samples[i] {
+			t.Fatalf("final request lost or changed sample %d", i)
+		}
 	}
 	if r.Stats.LiveSamples != int64(len(samples)) {
 		t.Fatalf("r.Stats.LiveSamples = %d, want %d", r.Stats.LiveSamples, len(samples))

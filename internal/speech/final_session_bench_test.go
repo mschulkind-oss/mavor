@@ -77,7 +77,7 @@ func buildMultiSegmentPCM(nSegments int, speechDur time.Duration) ([]int16, []by
 }
 
 // TestFinalSegmentsReducesPostStopLatency proves that overlapping segment
-// transcription with capture (using the default 15-28s chunk-aligned window)
+// transcription with capture (using the default silence-bounded live window)
 // completes earlier chunks before release, so Finish() only pays for the final
 // tail chunk instead of the full recording.
 func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
@@ -112,7 +112,7 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 	}
 	basePostStopAudio := baseTr.totalDecoded()
 
-	// 2. Incremental segments with default 15-28s thresholds: feed all chunks,
+	// 2. Incremental segments with the default thresholds: feed all chunks,
 	// allow background worker to finish the first nSegments-1 completed chunks
 	// while "speaking", then measure how much audio Finish() still has to decode.
 	segTr := &proportionalTranscriber{rtf: rtf}
@@ -162,7 +162,7 @@ func TestFinalSegmentsReducesPostStopLatency(t *testing.T) {
 func BenchmarkFinalPostStopLatency(b *testing.B) {
 	const (
 		nSegments = 3
-		speechDur = 16 * time.Second // 49s total, default 15-28s chunk window
+		speechDur = 16 * time.Second // 49s total, with default live segment bounds
 		rtf       = 0.025            // 40x realtime (cohere-transcribe-2.0-nano on GPU)
 	)
 	samples, pcm := buildMultiSegmentPCM(nSegments, speechDur)

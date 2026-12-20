@@ -39,7 +39,8 @@ type FinalSessionOptions struct {
 }
 type FinalStats struct {
 	CapturedSamples, LiveSamples, TailSamples, PendingSamplesAtRelease, PeakPendingSamples int64
-	Segments                                                                               int
+	ReprocessedSamples                                                                     int64
+	Segments, TailReplacements                                                             int
 	DrainDuration, FinalizeDuration, ReplayDuration                                        time.Duration
 	Overloaded                                                                             bool
 }
@@ -54,6 +55,7 @@ const (
 	finalSampleRate       = 16000
 	finalBudgetSamples    = 24 * finalSampleRate
 	defaultSegmentSilence = 450 * time.Millisecond
+	defaultFinalTail      = 4 * time.Second
 )
 
 type finalSession struct {
@@ -64,6 +66,7 @@ type finalSession struct {
 	opts                      FinalSessionOptions
 	minSegSamples             int
 	maxSegSamples             int
+	maxLiveSegSamples         int
 	silenceSamples            int
 	maxSegDur                 time.Duration
 	budgetSamples             int64
@@ -83,7 +86,7 @@ type finalSession struct {
 	abandoned                 bool
 	segments                  []string // worker-owned until joined
 	segment                   []int16
-	hasSpeech                 bool
+	previousSegment           []int16
 	quiet                     int
 }
 
@@ -122,16 +125,19 @@ func NewFinalSession(ctx context.Context, t Transcriber, opts FinalSessionOption
 	}
 	queueCap := max(1024, int(budget/480)+256)
 	s := &finalSession{
-		t:              t,
-		opts:           opts,
-		minSegSamples:  minSamples,
-		maxSegSamples:  maxSamples,
-		silenceSamples: silSamples,
-		maxSegDur:      maxDur,
-		budgetSamples:  budget,
-		queue:          make(chan []byte, queueCap),
-		done:           make(chan struct{}),
-		digest:         sha256.New(),
+		t:             t,
+		opts:          opts,
+		minSegSamples: minSamples,
+		maxSegSamples: maxSamples,
+		// Leave room for a short final remainder without shrinking the requested
+		// minimum. Unusually tight custom bounds use the explicit replay guard.
+		maxLiveSegSamples: max(minSamples, maxSamples-int(defaultFinalTail*finalSampleRate/time.Second)),
+		silenceSamples:    silSamples,
+		maxSegDur:         maxDur,
+		budgetSamples:     budget,
+		queue:             make(chan []byte, queueCap),
+		done:              make(chan struct{}),
+		digest:            sha256.New(),
 	}
 	s.lifetime, s.cancelLifetime = context.WithCancel(ctx)
 	s.ctx, s.cancel = context.WithCancel(s.lifetime)
@@ -236,7 +242,11 @@ func (s *finalSession) processed(n int) {
 	s.mu.Unlock()
 }
 func (s *finalSession) work() {
-	defer close(s.done)
+	defer func() {
+		s.segment = nil
+		s.previousSegment = nil
+		close(s.done)
+	}()
 	if s.stream != nil {
 		if err := s.stream.StartStream(s.ctx); err != nil {
 			s.FailLive("start stream: " + err.Error())
@@ -251,14 +261,12 @@ func (s *finalSession) work() {
 		case pcm, ok := <-s.queue:
 			if !ok {
 				if s.opts.Mode == models.FinalSegments && len(s.segment) > 0 {
-					if len(s.segments) > 0 && !s.segmentHasSpeech() {
-						s.processed(len(s.segment))
-						s.segment = nil
-						s.quiet = 0
-						s.hasSpeech = false
-						return
-					}
-					if err := s.decodeSegment(); err != nil {
+					// Never classify the remaining audio by volume. Give short
+					// endings the entire previous segment as context and replace
+					// its provisional text, rather than matching overlapping words.
+					replace := len(s.previousSegment) > 0 &&
+						len(s.segment) <= int(defaultFinalTail*finalSampleRate/time.Second)
+					if err := s.decodeSegment(replace); err != nil {
 						s.FailLive(err.Error())
 					}
 				}
@@ -286,35 +294,33 @@ func (s *finalSession) work() {
 							s.quiet += 480
 						} else {
 							s.quiet = 0
-							s.hasSpeech = true
 						}
 						if len(s.segment) >= s.minSegSamples && s.quiet >= s.silenceSamples {
-							if err := s.decodeSegment(); err != nil {
+							if err := s.decodeSegment(false); err != nil {
 								s.FailLive(err.Error())
 								return
 							}
 						}
-						if len(s.segment) >= s.maxSegSamples {
-							s.FailLive(fmt.Sprintf("no safe segment boundary within %s", s.maxSegDur))
-							return
-						}
+					}
+					// Check the bound on every sample, including partial frames.
+					if len(s.segment) >= s.maxLiveSegSamples {
+						dur := time.Duration(s.maxLiveSegSamples) * time.Second / finalSampleRate
+						s.FailLive(fmt.Sprintf("no safe segment boundary within %s (final tail reserved within %s)", dur, s.maxSegDur))
+						return
 					}
 				}
 			}
 		}
 	}
 }
-func (s *finalSession) segmentHasSpeech() bool {
-	if s.hasSpeech {
-		return true
+func (s *finalSession) decodeSegment(replace bool) error {
+	samples := s.segment
+	if replace {
+		if len(s.previousSegment)+len(samples) > s.maxSegSamples {
+			return fmt.Errorf("final segment plus tail exceeds %s", s.maxSegDur)
+		}
+		samples = append(s.previousSegment, samples...)
 	}
-	if rem := len(s.segment) % 480; rem > 0 {
-		return audio.CalculateRMS(s.segment[len(s.segment)-rem:]) >= audio.SpeechRMSThreshold
-	}
-	return false
-}
-
-func (s *finalSession) decodeSegment() error {
 	scratchDir, err := config.SelectScratchDir(config.MinScratchBytes)
 	if err != nil {
 		scratchDir = ""
@@ -327,7 +333,7 @@ func (s *finalSession) decodeSegment() error {
 	_ = f.Close()
 	defer os.Remove(path)
 	defer os.Remove(path + ".txt")
-	if err := audio.WriteWAV(path, s.segment, 16000); err != nil {
+	if err := audio.WriteWAV(path, samples, finalSampleRate); err != nil {
 		return err
 	}
 	text, err := s.t.Transcribe(s.ctx, path)
@@ -342,13 +348,23 @@ func (s *finalSession) decodeSegment() error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	s.segments = append(s.segments, strings.TrimSpace(text))
+	if replace {
+		s.segments[len(s.segments)-1] = strings.TrimSpace(text)
+	} else {
+		s.segments = append(s.segments, strings.TrimSpace(text))
+	}
+	// Previously decoded context is not new coverage or new pending work.
 	s.processed(len(s.segment))
+	s.mu.Lock()
+	if replace {
+		s.stats.TailReplacements++
+		s.stats.ReprocessedSamples += int64(len(samples) - len(s.segment))
+	} else {
+		s.stats.Segments++
+	}
+	s.previousSegment = samples
 	s.segment = nil
 	s.quiet = 0
-	s.hasSpeech = false
-	s.mu.Lock()
-	s.stats.Segments++
 	s.mu.Unlock()
 	if s.opts.OnPartial != nil {
 		s.opts.OnPartial(strings.Join(s.segments, " "))
