@@ -1,10 +1,15 @@
 ---
 status: accepted
 stage: CURRENT
-next: "Use the paced prototype report for current implementation evidence"
+next: "Design and measure context-preserving final-tail replacement before changing segmented recognition"
 ---
 
-# Incremental final recognition: what the current tree actually does
+# Incremental final recognition
+
+The [final-tail findings](#preserving-final-words-without-volume-based-rejection)
+compare established approaches for the ending-loss regression found on
+2026-12-19. The older source inspection below records the pre-implementation
+baseline, not today's execution sequence.
 
 Source inspection, 2026-10-01, against `779917b`. The base sequence below is
 historical, not the opt-in implementation; subsequent recognition measurements
@@ -103,3 +108,131 @@ text matching must not erase that repetition.
 Existing broad [model research](open-weight-models-and-runtimes.md) and
 [energy-filter research](silence-filter-opt-in.md) inform scope, but current source
 and paced observations outrank historical architectural speed claims.
+
+## Preserving final words without volume-based rejection
+
+Checked 2026-12-19. Local source inspection against `da76d0c`; external claims
+below are identified as documentation or source evidence, not local model
+measurements. These findings recommend a direction; no runtime repair has been
+implemented or approved by this research update.
+
+### The regression and the constraint
+
+The trailing-audio suppression change (`5e44697`) uses root mean square energy
+(normalized audio volume) to decide whether to skip the remaining audio after
+an earlier segment has been transcribed. Quiet speech can fail this test.
+The worker counts skipped samples as processed, so matching capture and
+processing counts do not establish that every sample reached the model.
+
+Host daemon logs on December 19, 2026 (EST), show 2.48 seconds of audio omitted
+from model requests in the recording ending at 8:40:49 PM, 2.62 seconds at
+8:43:21 PM, and 1.43 seconds at 8:46:15 PM. The logs establish omitted audio,
+not which words it contained. Those logs were inspected live and are not a
+retained audio fixture or a benchmark artifact.
+
+The [shipped reference](../reference/incremental-final-transcription.md)
+predates this regression and specifies that quiet audio must not be dropped.
+The current default cut policy also uses volume to locate boundaries. Removing
+only the final discard restores audio coverage, but it does not prevent a
+quiet word from being split between independent recognition requests.
+
+### What other systems do
+
+- **Cohere Transcribe 2 Nano: merge short inputs.** The
+  [official model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano#strengths-and-limitations)
+  explicitly recommends merging voice-activity segments shorter than four
+  seconds and specifying the language when known. Its documented reason is
+  degraded automatic language detection on short inputs, not proof that
+  merging eliminates silence hallucinations. This directly supports avoiding
+  isolated short tails for the selected model. **Evidence: read in upstream
+  documentation.**
+- **Whisper-Streaming: revise recent output before committing it.** The
+  [paper](https://arxiv.org/html/2307.14743) describes LocalAgreement-2, which
+  confirms the common text prefix of two successive recognition passes and
+  leaves the rest revisable. It repeatedly recognizes retained audio with
+  additional context. Its
+  [implementation](https://github.com/ufal/whisper_streaming/blob/main/whisper_online.py)
+  flushes the remaining unconfirmed text at end of input rather than requiring
+  another agreement cycle. **Evidence: paper and source inspection.** This is
+  evidence for provisional suffixes, not a drop-in policy for mavor or a
+  guarantee against recognition errors.
+- **Hugging Face: recognize overlapping audio with context.** The
+  [ASR chunking explanation](https://huggingface.co/blog/asr-chunking) describes
+  how independently decoded edges lose context. For models trained with
+  connectionist temporal classification (CTC), which produces predictions
+  aligned to audio frames, it retains the center predictions from overlapping
+  windows and joins those predictions before decoding text. This is not
+  generic string deduplication and cannot be assumed to work through mavor's
+  text-only transcription interface. **Evidence: upstream documentation.**
+- **Silero: classify speech with a learned model.** Its
+  [source documentation](https://github.com/snakers4/silero-vad/blob/master/src/silero_vad/utils_vad.py)
+  uses speech probabilities, separate entry and exit thresholds, and padding
+  around detected speech. This is voice activity detection (VAD), not a fixed
+  volume comparison. It still has tunable decisions and can reject speech;
+  replacing the volume test with it does not establish lossless coverage.
+  **Evidence: source inspection.**
+
+### Recommended direction: replace one previous result
+
+**Shortlisted for the focused repair:** retain the audio and provisional result
+of the most recent completed segment. If capture ends with a short nonempty
+remainder, recognize that previous segment and the remainder together, then
+replace that segment's old text with the combined result. Preserve all earlier
+segment results unchanged. Never append both the old and replacement text.
+
+For example, given completed segments A and B followed by a short remainder C,
+return A plus one recognition of B+C, rather than A+B plus recognition of C.
+If C is empty, keep B without another request. If there is no previous segment,
+recognize the whole short recording. A duration cutoff chooses how much context
+to reprocess; it must never choose whether captured audio is discarded.
+
+This is the user's proposed approach. It fits mavor because recognition during
+capture is already provisional: text is not typed or entered in history until
+release. No application text needs to be erased. Replacing a complete segment
+also avoids deciding whether repeated words such as “records records” are
+intentional speech or an artifact of overlapping recognition requests.
+
+Implementation must settle and verify these constraints:
+
+- **Bounded input and memory.** Retain one previous segment, not the whole live
+  history in memory. A nominal 15-second segment plus a short tail usually fits
+  inside the existing 28-second conservative bound, but a previous segment can
+  already approach that bound. Do not assume all combinations fit. Reserve
+  room when choosing cuts, or use the established complete-recording fallback
+  when a replacement exceeds the supported input bound. Verify the actual
+  CrispASR backend limit rather than importing the model card's Transformers
+  chunking behavior into a different runtime.
+- **Finalization and failure ownership.** Reconcile the flushed recording before
+  making the replacement request. Replace only on success. A failed replacement
+  must not silently return the old segment while omitting the remainder; retain
+  the existing full-recording replay and qualified GPU-failure behavior.
+- **No quiet-audio rejection.** Longer remainders still need recognition, and
+  any remaining boundary detector may propose cuts without authorizing audio
+  loss. Merging only short final remainders does not solve every internal cut.
+- **Honest accounting.** Report unique audio coverage separately from audio
+  reprocessed for replacement. Skipped or repeated samples must not masquerade
+  as exactly-once model coverage.
+- **Measured trade-off.** Reprocessing a previous segment increases work after
+  release. Measure actual release latency and recognition on the deployed
+  quantized backend; upstream hardware timings do not establish this cost.
+
+### Dispositions and verification gaps
+
+| Approach | Disposition | Reason |
+| :--- | :--- | :--- |
+| Adjust the fixed volume threshold | Rejected | Moves the speech-loss boundary without removing it. |
+| Always decode the isolated remainder | Baseline for comparison | Preserves input coverage but gives short endings little context. |
+| Replace previous segment with previous-plus-short-remainder recognition | Recommended for focused design and measurement | Preserves context without matching overlapping text or adding a new model. |
+| Overlapping windows with timestamp or frame ownership | Shortlisted for broader boundary improvements | Established technique, but needs backend-specific alignment and ownership rules. |
+| LocalAgreement-style repeated recognition | Defer | Useful for continuously stable text, but more decoding and state than this ending repair requires. |
+| Learned VAD as the only authority to discard audio | Rejected for this repair | Better speech detection does not guarantee that omitted audio contains no words. |
+
+No local recognition experiment has yet established whether merging prevents
+hallucinated additions on quiet tails. The model card's low non-speech error
+rate is an upstream result, not evidence for the deployed quantized backend.
+Regression coverage should include quiet endings below the old volume threshold,
+a word crossing a cut, intentional repetitions, a one-sample remainder, no
+remainder, short whole recordings, long remainders, the combined-input bound,
+cancellation, and failed replacement. Compare isolated-tail and combined-tail
+recognition on speech, room noise, and genuine silence before choosing the
+short-tail duration policy.
